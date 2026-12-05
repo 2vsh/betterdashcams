@@ -97,10 +97,11 @@ echo [2/4] FFmpeg found.
 
 rem ---------------------------------------------------------------- venv + package
 rem (no parenthesised blocks around paths: the folder name may contain parentheses)
-rem Free space check: about 3 GB, 5 GB with the CUDA libraries.
-set "NEED_GB=3"
+rem Free space check: about 4 GB, 6 GB with the CUDA libraries (packages plus
+rem the download cache).
+set "NEED_GB=4"
 where nvidia-smi >nul 2>nul
-if not errorlevel 1 set "NEED_GB=5"
+if not errorlevel 1 set "NEED_GB=6"
 set "FREE_GB="
 for /f %%G in ('powershell -NoProfile -Command "[math]::Floor((Get-Item -LiteralPath $env:ROOT).PSDrive.Free / 1GB)"') do set "FREE_GB=%%G"
 if not defined FREE_GB goto :space_ok
@@ -143,6 +144,13 @@ if errorlevel 1 echo  Could not write to .venv. Is the disk full?
 if errorlevel 1 goto :fail
 "%VPY%" -m pip install --upgrade pip
 if errorlevel 1 goto :fail
+rem uv installs packages several times faster than pip (parallel downloads and
+rem installs). It comes from PyPI like everything else. If it can't be had, or
+rem it fails later, the install carries on with plain pip.
+set "HAVE_UV="
+"%VPY%" -m pip install --upgrade uv --quiet --disable-pip-version-check
+if not errorlevel 1 set "HAVE_UV=1"
+if not defined HAVE_UV echo        Could not get uv; installing with pip instead ^(slower^).
 
 set "EXTRAS=transcribe,gui"
 where nvidia-smi >nul 2>nul
@@ -155,8 +163,16 @@ goto :pip_install
 :no_gpu
 echo        No NVIDIA GPU found. Transcription will run on the CPU.
 :pip_install
+if not defined HAVE_UV goto :plain_pip
+echo        Installing with uv ^(parallel downloads^)...
+"%VPY%" -m uv pip install --python "%VPY%" -e "%ROOT%[%EXTRAS%]"
+if not errorlevel 1 goto :installed
+echo.
+echo  uv could not finish the install. Trying again with pip ^(slower^)...
+:plain_pip
 "%VPY%" -m pip install -e "%ROOT%[%EXTRAS%]"
 if errorlevel 1 goto :fail
+:installed
 
 rem ---------------------------------------------------------------- PATH
 echo [4/4] Adding bdc to your user PATH

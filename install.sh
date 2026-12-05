@@ -192,8 +192,8 @@ free_gb() {  # free GB on the filesystem holding $1 (walks up to an existing dir
     while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
     df -Pk "$d" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1048576 }'
 }
-NEED_GB=3   # packages + pip cache + Whisper model
-if [ "$OS" = linux ] && command -v nvidia-smi >/dev/null 2>&1; then NEED_GB=5; fi  # + CUDA libs
+NEED_GB=4   # packages + download cache + Whisper model
+if [ "$OS" = linux ] && command -v nvidia-smi >/dev/null 2>&1; then NEED_GB=6; fi  # + CUDA libs
 for where in "$ROOT" "$HOME"; do
     gb="$(free_gb "$where")"
     if [ -n "$gb" ] && [ "$gb" -lt "$NEED_GB" ]; then
@@ -229,6 +229,15 @@ fi
 VPY="$VENV/bin/python"
 : > "$MARKER" || fail "could not write to $VENV (out of disk space?)"
 "$VPY" -m pip install --upgrade pip --quiet || fail "could not update pip"
+# uv installs packages several times faster than pip (parallel downloads and
+# installs). It comes from PyPI like everything else. If it can't be had, or it
+# fails later, the install carries on with plain pip.
+HAVE_UV=0
+if "$VPY" -m pip install --upgrade uv --quiet --disable-pip-version-check; then
+    HAVE_UV=1
+else
+    warn "could not get uv; installing with pip instead (slower)."
+fi
 
 step 3/4 "Installing bdc"
 EXTRAS="transcribe,gui"
@@ -242,7 +251,18 @@ elif [ "$OS" = mac ]; then
 else
     say "  No NVIDIA GPU found. Transcription will run on the CPU."
 fi
-"$VPY" -m pip install -e "${ROOT}[${EXTRAS}]" || fail "pip could not install bdc (see the error above). If it says 'No space left on device', free up space and run this again."
+installed=0
+if [ $HAVE_UV = 1 ]; then
+    say "  Installing with uv (parallel downloads)..."
+    if "$VPY" -m uv pip install --python "$VPY" -e "${ROOT}[${EXTRAS}]"; then
+        installed=1
+    else
+        warn "uv could not finish the install. Trying again with pip (slower)..."
+    fi
+fi
+if [ $installed = 0 ]; then
+    "$VPY" -m pip install -e "${ROOT}[${EXTRAS}]" || fail "pip could not install bdc (see the error above). If it says 'No space left on device', free up space and run this again."
+fi
 
 # --------------------------------------------------------------- PATH + launcher
 step 4/4 "Adding bdc to your PATH and creating the app launcher"

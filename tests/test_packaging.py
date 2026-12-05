@@ -92,3 +92,36 @@ def test_extras_list_runs(capsys):
     assert main(["extras"]) == 0
     out = capsys.readouterr().out
     assert "transcribe" in out and "search" in out and "ffmpeg:" in out
+
+
+def test_pip_install_uses_uv_then_falls_back_to_pip(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runtime, "FROZEN", False)
+    monkeypatch.setattr(extras, "_has_uv", lambda: True)
+    rcs = iter([1, 0])  # uv fails, pip succeeds
+    monkeypatch.setattr(extras.subprocess, "call", lambda cmd: (calls.append(cmd), next(rcs))[1])
+    assert extras.pip_install("faster-whisper>=1.0") == 0
+    assert calls[0][1:5] == ["-m", "uv", "pip", "install"]
+    assert calls[0][5:7] == ["--python", sys.executable]
+    assert calls[1][1:4] == ["-m", "pip", "install"]
+    assert calls[0][-1] == calls[1][-1] == "faster-whisper>=1.0"
+
+
+def test_pip_install_without_uv_uses_pip(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runtime, "FROZEN", False)
+    monkeypatch.setenv("BDC_NO_UV", "1")
+    monkeypatch.setattr(extras.subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    assert extras.pip_install("x") == 0
+    assert len(calls) == 1 and calls[0][1:3] == ["-m", "pip"]
+
+
+def test_installers_use_uv_with_pip_fallback():
+    root = Path(__file__).resolve().parent.parent
+    bat = (root / "install.bat").read_bytes().decode()
+    assert "\n" not in bat.replace("\r\n", "")  # still CRLF throughout
+    sh = (root / "install.sh").read_text()
+    for text in (bat, sh):
+        assert "-m pip install --upgrade uv" in text
+        assert "-m uv pip install --python" in text
+        assert '-m pip install -e "' in text  # pip fallback kept
