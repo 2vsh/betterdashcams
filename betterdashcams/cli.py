@@ -17,6 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bdc", description="Better dashcam footage tools.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    from . import extras  # optional downloads in the packaged app (registered first: fewer merge conflicts)
+    extras.add_parser(sub)
 
     from .combine import command as combine_cmd
     combine_cmd.add_parser(sub)
@@ -28,8 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     import_cmd.add_parser(sub)
     from .search import command as search_cmd
     search_cmd.add_parser(sub)
-    from . import extras
-    extras.add_parser(sub)
+    from .stats import command as stats_cmd
+    stats_cmd.add_parser(sub)
     from . import synthetic
     synthetic.add_parser(sub)
     g = sub.add_parser("gui", help="open the desktop app (needs: pip install -e '.[gui]')")
