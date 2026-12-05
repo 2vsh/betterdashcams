@@ -17,7 +17,8 @@ def require(tool: str = "ffmpeg") -> str:
     exe = shutil.which(tool)
     if not exe:
         raise FFmpegError(
-            f"{tool} was not found on PATH. Install FFmpeg (macOS: `brew install ffmpeg`)."
+            f"{tool} was not found on PATH. Install FFmpeg (macOS: `brew install ffmpeg`, "
+            "Windows: `winget install Gyan.FFmpeg`), or use the packaged app, which includes it."
         )
     return exe
 

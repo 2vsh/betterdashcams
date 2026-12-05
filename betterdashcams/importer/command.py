@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..library import default_library
+from .. import runtime
 from . import core, volumes
 
 RESULT_TAG = "BDC-IMPORT-RESULT"
@@ -62,7 +63,7 @@ def _run_followups(res: core.Result, steps: list[str], model: str) -> int:
     worst = 0
     for title, args in cmds:
         print(f"== {title}: bdc {' '.join(args)}", flush=True)
-        r = subprocess.run([sys.executable, "-m", "betterdashcams", *args])
+        r = subprocess.run([*runtime.cli_command(), *args])
         worst = worst or r.returncode
     return worst
 

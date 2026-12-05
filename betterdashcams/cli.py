@@ -9,7 +9,7 @@ import argparse
 import os
 import sys
 
-from . import __version__
+from . import __version__, runtime
 from .ffmpeg import FFmpegError
 
 
@@ -28,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     import_cmd.add_parser(sub)
     from .search import command as search_cmd
     search_cmd.add_parser(sub)
+    from . import extras
+    extras.add_parser(sub)
     g = sub.add_parser("gui", help="open the desktop app (needs: pip install -e '.[gui]')")
     g.set_defaults(func=lambda args: __import__("betterdashcams.gui", fromlist=["main"]).main([]))
     # Other features: add `from .<feature> import command; command.add_parser(sub)` here.
@@ -36,6 +38,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    runtime.setup()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["_pip"]:  # packaged app: pip for `bdc extras` (not shown in --help)
+        from .extras import run_pip
+        return run_pip(argv[1:])
     if os.environ.get("BDC_OWN_PROCESS_GROUP") and hasattr(os, "setpgrp"):
         # Started by the GUI: lead a process group of our own so a Cancel can
         # stop the ffmpeg children as well (see gui/jobs.py kill_tree).
