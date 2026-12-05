@@ -9,7 +9,6 @@ bdc transcribe /Volumes/Untitled -o ~/Dashcam/transcripts
 bdc transcribe-search "watch out" -o ~/Dashcam/transcripts
 ```
 
-Until the shared `bdc` CLI is wired up: `python -m betterdashcams.transcribe transcribe ...`
 
 Output folder:
 
