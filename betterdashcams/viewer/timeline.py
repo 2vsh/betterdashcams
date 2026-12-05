@@ -40,6 +40,7 @@ class Segment:
     locked: bool = False
     seq: int | None = None
     gap_before: float | None = None  # seconds of no recording before this clip
+    gps: dict | None = None  # GPS saved in a combine sidecar (gps.track_to_rows), if any
 
     @property
     def end(self) -> float:
@@ -208,7 +209,7 @@ def from_combined(video: str | os.PathLike) -> Timeline:
             if prev is not None and prev.start and start:
                 gap = (start - prev.start).total_seconds() - prev.duration
             seg = Segment(off, dur, start, src.name, src, video, off, bool(e.get("locked")),
-                          e.get("seq"), gap)
+                          e.get("seq"), gap, e.get("gps"))
             segs.append(seg)
             prev = seg
         if segs:

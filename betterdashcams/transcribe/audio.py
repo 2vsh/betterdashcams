@@ -24,16 +24,15 @@ def has_audio(path: str) -> bool:
 
 
 def load_audio(path: str) -> np.ndarray:
-    """Decode the clip's audio straight into memory (no temp files, the card is never written)."""
+    """The clip's audio as float32, via the shared decode cache (the card is never written).
+
+    A clip that highlights or event search already read is not decoded again.
+    """
     if shutil.which("ffmpeg") is None:
         raise AudioError("ffmpeg was not found on PATH")
-    proc = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vn",
-         "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-"],
-        capture_output=True,
-    )
-    # Parking clips raise harmless AAC "reserved bit" warnings; only fail when nothing decoded.
-    if not proc.stdout:
-        msg = proc.stderr.decode(errors="replace").strip().splitlines()
-        raise AudioError(msg[-1] if msg else f"no audio decoded from {path}")
-    return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
+    from ..decode import RATE, audio
+    assert RATE == SAMPLE_RATE
+    pcm, err = audio(path)
+    if not pcm:
+        raise AudioError(err or f"no audio decoded from {path}")
+    return np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0

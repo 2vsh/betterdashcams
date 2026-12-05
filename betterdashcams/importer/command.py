@@ -98,13 +98,13 @@ def import_once(vol: volumes.Volume, args) -> int:
         print(f"error: {e}", file=sys.stderr)
         print(f"{RESULT_TAG} " + json.dumps({"status": "no space", "error": str(e)}), flush=True)
         return 3
-    print(f"Done in {res.seconds:.0f}s: {core.summarize(res)}")
+    print(f"{RESULT_TAG} " + json.dumps(asdict(res)), flush=True)
     for c in res.conflicts:
         print(f"  conflict: {c}")
     for e in res.errors:
         print(f"  error: {e}")
     print("The card was not changed. Run `bdc import-check` before formatting it.")
-    print(f"{RESULT_TAG} " + json.dumps(asdict(res)), flush=True)
+    print(f"Done in {res.seconds:.0f}s: {core.summarize(res)}", flush=True)
     code = 0 if res.ok else 1
     steps = _steps(args.then)
     if steps and res.new_videos:
@@ -127,6 +127,9 @@ def cmd_check(args) -> int:
     if lib is None:
         return 2
     res = core.check_card(vol.root, lib, deep=args.deep, log=lambda s: print(s, flush=True))
+    rec = asdict(res)
+    rec["safe"] = res.safe
+    print(f"{CHECK_TAG} " + json.dumps(rec), flush=True)
     print(f"{res.files} camera files on the card ({core._gb(res.bytes)}): {res.verified} verified, "
           f"{len(res.missing)} missing from library, {len(res.mismatched)} different.")
     if res.unknown:
@@ -136,11 +139,8 @@ def cmd_check(args) -> int:
         print("SAFE TO WIPE: every clip and photo on the card is in the library, byte for byte. "
               "Format the card in the camera's menu. (Nothing was deleted.)")
     else:
-        print("NOT SAFE TO WIPE: import again, then re-check.")
-    rec = asdict(res)
-    rec["safe"] = res.safe
-    print(f"{CHECK_TAG} " + json.dumps(rec), flush=True)
-    return 0 if res.safe else 1
+        print("NOT SAFE TO WIPE: import again, then re-check.", flush=True)
+    return 1 if args.strict and not res.safe else 0
 
 
 def cmd_cards(args) -> int:
@@ -230,6 +230,7 @@ def add_parser(sub) -> None:
     c.add_argument("card", help="card root, or 'auto'")
     _lib_args(c)
     c.add_argument("--deep", action="store_true", help="also re-hash the library copies")
+    c.add_argument("--strict", action="store_true", help="exit with status 1 if not safe (for scripts)")
     c.set_defaults(func=cmd_check)
 
     w = sub.add_parser("import-watch", help="wait for the card and import it each time it's inserted")

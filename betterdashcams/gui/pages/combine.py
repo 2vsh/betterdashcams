@@ -188,7 +188,7 @@ class CombinePage(Page):
             args += ["--camera", c]
         if selected:
             for t in trips:
-                args += ["--trip", str(t.index)]
+                args += ["--trip", t.label]  # stable ID, not the row number
         if self.overwrite.isChecked():
             args.append("--overwrite")
         if dry:

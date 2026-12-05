@@ -8,12 +8,13 @@ import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 from ..clips import Clip
 from ..ffmpeg import FFmpegError, probe, require
+from ..highlights import gps  # pure Python, reads only the moov box and GPS blocks
 from .trips import Trip
 
 
@@ -60,9 +61,16 @@ def _concat_line(path: Path) -> str:
     return f"file '{escaped}'\n"
 
 
+def _read_gps(clip: Clip) -> list:
+    """The clip's GPS track, or [] when it has none or can't be read."""
+    try:
+        return gps.read_track(clip.path)
+    except (OSError, ValueError, struct.error):
+        return []
+
+
 def _utc_offset(run: list[Clip], tries: int = 10) -> timedelta | None:
     """Camera clock minus UTC, from the GPS of the first clips that have a fix."""
-    from ..highlights import gps  # pure Python, reads only the moov box
     for clip in run[:tries]:
         try:
             off = gps.camera_utc_offset(gps.read_track(clip.path), clip.start)
@@ -111,6 +119,7 @@ def join_trip(
     *,
     overwrite: bool = False,
     update: bool = False,
+    faststart: bool = False,
     log: Callable[[str], None] = print,
 ) -> list[JoinResult]:
     """Join one camera's clips of ``trip`` into ``out_dir``.
@@ -144,7 +153,10 @@ def join_trip(
             "-f", "concat", "-safe", "0", "-i", list_path,
             "-map", "0:v:0", "-map", "0:a:0?",
             "-c", "copy",
-            "-movflags", "+faststart",
+            # +faststart moves the index to the front for web streaming, which
+            # means writing the whole (multi-GB) file a second time. Local
+            # players don't need it, so it is opt-in.
+            *(["-movflags", "+faststart"] if faststart else []),
             # Players show this (converted to local time) as the recording date.
             "-metadata", f"creation_time={creation_time_tag(run[0].start, utc_offset)}",
             "-metadata", f"title=Trip {trip.label} ({run[0].camera_name})",
@@ -162,15 +174,27 @@ def join_trip(
         sidecar = out.with_suffix(".json")
         offset = 0.0
         entries = []
+        gpx_points = []
         for clip in run:
-            entries.append({
+            entry = {
                 "file": str(clip.path),
                 "seq": clip.seq,
                 "start": clip.start.isoformat(),
                 "offset": round(offset, 3),
                 "duration": round(clip.duration or 0.0, 3),
                 "locked": clip.locked,
-            })
+            }
+            # Keep the clip's GPS: the combined video has no GPS track, and the
+            # original clip disappears when the camera loops over it.
+            track = _read_gps(clip)
+            if track:
+                entry["gps"] = gps.track_to_rows(track)
+                base = (clip.start - utc_offset).replace(tzinfo=timezone.utc) \
+                    if utc_offset is not None else None
+                for f in track:
+                    if f.index <= (clip.duration or 0.0):
+                        gpx_points.append((f, base + timedelta(seconds=f.index) if base else None))
+            entries.append(entry)
             offset += clip.duration or 0.0
         sidecar.write_text(json.dumps({
             "trip": trip.label,
@@ -184,5 +208,9 @@ def join_trip(
             "clips": entries,
             "skipped": [{"file": str(c.path), "reason": r} for c, r in skipped],
         }, indent=2) + "\n")
+        gpx = out.with_suffix(".gpx")
+        n_gps = gps.write_gpx(gpx, gpx_points, name=f"Trip {trip.label} ({run[0].camera_name})")
+        if n_gps:
+            log(f"  GPS: {n_gps} points -> {gpx.name}")
         results.append(JoinResult(out, sidecar, run, skipped, offset))
     return results

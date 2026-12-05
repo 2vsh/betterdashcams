@@ -115,6 +115,21 @@ def fmt_clock(t: float) -> str:
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
 
 
+def _library_track(stem: str) -> list[gps.GpsFix]:
+    """GPS of a clip from the footage library (stored at import), for clips the
+    card no longer holds. [] when there is no library or it has no fix."""
+    try:
+        from ..library import Library, default_library
+        root = default_library()
+        if root is None:
+            return []
+        points = Library(root).gps(stem)
+    except Exception:  # no library, locked or old database: just no GPS
+        return []
+    rows = [[int(round(p.t)), p.utc, p.lat, p.lon, p.speed_kmh, p.bearing] for p in points]
+    return gps.track_from_rows({"fixes": rows}) if rows else []
+
+
 def load_trip_data(
     tl: Timeline,
     transcripts: str | Path | None = None,
@@ -147,11 +162,16 @@ def load_trip_data(
                                        f"before {seg.name}"))
         # ---- GPS
         track: list[gps.GpsFix] = []
-        if seg.source is not None and seg.source.is_file():
+        if seg.gps:
+            # Saved by `bdc combine`: works after the card has looped over the clip.
+            track = gps.track_from_rows(seg.gps)
+        elif seg.source is not None and seg.source.is_file():
             try:
                 track = gps.read_track(seg.source)
             except (OSError, ValueError, struct.error):
                 track = []
+        if not any(f.valid for f in track):
+            track = _library_track(seg.stem) or track
         if any(f.valid for f in track):
             gps_stems.add(seg.stem)
             data.gps_clips += 1
