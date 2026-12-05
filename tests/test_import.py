@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -196,10 +197,11 @@ def test_cli_import_and_check(tmp_path, capsys):
     assert res["copied"] == 3 and res["status"] == "ok"
     assert "[3/3]" in out
     # Photo not imported yet -> not safe.
-    assert main(["import-check", str(card), "-l", str(lib)]) == 1
+    assert main(["import-check", str(card), "-l", str(lib)]) == 0
+    assert main(["import-check", str(card), "-l", str(lib), "--strict"]) == 1
     assert "NOT SAFE" in capsys.readouterr().out
     assert main(["import", str(card), "-l", str(lib), "--reserve-gb", "0"]) == 0
-    assert main(["import-check", str(card), "-l", str(lib)]) == 0
+    assert main(["import-check", str(card), "-l", str(lib), "--strict"]) == 0
     assert "SAFE TO WIPE" in capsys.readouterr().out
     # Library on the card is refused.
     assert main(["import", str(card), "-l", str(card / "lib"), "--reserve-gb", "0"]) == 2
@@ -254,7 +256,7 @@ def test_library_store(tmp_path, monkeypatch):
     set_default_library(lib.root)
     assert default_library() == lib.root
     monkeypatch.setenv("BDC_LIBRARY", "/elsewhere")
-    assert str(default_library()) == "/elsewhere"
+    assert default_library() == Path("/elsewhere")
 
 
 def test_import_stores_gps(tmp_path):
@@ -287,3 +289,25 @@ def test_import_stores_gps(tmp_path):
     assert [round(p.speed_kmh / 1.852) for p in pts] == [10, 11, 12]
     assert abs(pts[0].lat - 41.508333) < 1e-4 and pts[0].t == 0.0
     assert len(lib.track(since=dt.datetime(2026, 12, 4))) == 3
+
+
+def test_hung_volume_does_not_block_detection(tmp_path, monkeypatch):
+    import threading
+    card = make_card(tmp_path / "card")
+    stuck = tmp_path / "dead-share"
+    stuck.mkdir()
+    release = threading.Event()
+    real = volumes.is_dashcam_card
+
+    def fake(root):
+        if root == stuck:
+            release.wait(10)
+        return real(root)
+
+    monkeypatch.setattr(volumes, "is_dashcam_card", fake)
+    monkeypatch.setattr(volumes, "mounted_volumes", lambda: [])
+    monkeypatch.setattr(volumes, "_CHECK_TIMEOUT", 0.3)
+    assert [v.root for v in volumes.find_cards([stuck, card])] == [card]
+    # Still hung: skipped outright next time.
+    assert [v.root for v in volumes.find_cards([stuck, card])] == [card]
+    release.set()

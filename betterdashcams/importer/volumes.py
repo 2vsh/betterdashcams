@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 import string
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,10 +90,15 @@ def _mac_volumes() -> list[Volume]:
 
 
 _LINUX_FS = {"vfat", "exfat", "msdos", "fat", "ntfs", "ntfs3", "fuseblk", "fuse.exfat"}
+# Network and virtual file systems: never a card, and a dead server can hang a stat().
+_SKIP_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "virtiofs", "fuse.sshfs", "sshfs",
+            "fuse.rclone", "fuse.gcsfuse", "fuse.s3fs", "afs", "ceph", "glusterfs", "proc",
+            "sysfs", "tmpfs", "overlay", "squashfs", "devtmpfs", "cgroup2", "autofs", "nsfs"}
 
 
 def _linux_volumes() -> list[Volume]:
     seen: dict[str, Volume] = {}
+    skip: set[str] = set()
     try:
         with open("/proc/mounts", encoding="utf-8") as f:
             for line in f:
@@ -99,6 +106,9 @@ def _linux_volumes() -> list[Volume]:
                 if len(parts) < 3:
                     continue
                 mnt = parts[1].replace("\\040", " ")
+                if parts[2] in _SKIP_FS or parts[2].startswith("fuse.") and parts[2] not in _LINUX_FS:
+                    skip.add(mnt)
+                    continue
                 if parts[2] in _LINUX_FS or mnt.startswith(("/media/", "/run/media/", "/mnt/")):
                     seen[mnt] = Volume(Path(mnt), Path(mnt).name)
     except OSError:
@@ -108,7 +118,9 @@ def _linux_volumes() -> list[Volume]:
     for base in ("/media", f"/media/{user}", f"/run/media/{user}", "/mnt"):
         try:
             for e in os.scandir(base):
-                if e.is_dir() and e.path not in seen and not e.name.startswith("."):
+                # No symlinks: following one can hang on a dead network mount.
+                if (e.path not in seen and e.path not in skip and not e.name.startswith(".")
+                        and e.is_dir(follow_symlinks=False)):
                     seen[e.path] = Volume(Path(e.path), e.name)
         except OSError:
             continue
@@ -162,15 +174,42 @@ def find_cards(extra_roots: list[str | os.PathLike] | None = None) -> list[Volum
     vols = mounted_volumes()
     for r in extra_roots or []:
         vols.append(Volume(Path(r), Path(r).name or str(r)))
-    out, seen = [], set()
+    uniq, seen = [], set()
     for v in vols:
         key = os.path.normcase(str(v.root))
-        if key in seen:
-            continue
-        seen.add(key)
-        if is_dashcam_card(v.root):
-            out.append(v)
-    return out
+        if key not in seen and key not in _hung:
+            seen.add(key)
+            uniq.append(v)
+    return [v for v, ok in zip(uniq, _check_all(uniq)) if ok]
+
+
+# Volumes whose last check never returned (a dead network share, a failing
+# card). Skipped until that check finishes, so one bad volume can't stall
+# detection of the others.
+_hung: set[str] = set()
+_CHECK_TIMEOUT = 3.0
+
+
+def _check_all(vols: list[Volume]) -> list[bool]:
+    results: list[bool | None] = [None] * len(vols)
+
+    def check(i: int, v: Volume, key: str) -> None:
+        try:
+            results[i] = is_dashcam_card(v.root)
+        finally:
+            _hung.discard(key)
+
+    threads = []
+    for i, v in enumerate(vols):
+        key = os.path.normcase(str(v.root))
+        _hung.add(key)
+        t = threading.Thread(target=check, args=(i, v, key), daemon=True)
+        t.start()
+        threads.append(t)
+    deadline = time.monotonic() + _CHECK_TIMEOUT
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    return [bool(r) for r in results]
 
 
 def volume_for(path: str | os.PathLike) -> Volume:

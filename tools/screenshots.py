@@ -107,7 +107,11 @@ def main() -> int:
         print("making demo card in", work)
         paths = demo_card.make(work)
     os.environ["BDC_CACHE_DIR"] = str(work / "cache")
-    os.environ["BDC_LIBRARY"] = str(work / "no-library")
+    library = work / "library"
+    os.environ["BDC_LIBRARY"] = str(library)
+    if not library.is_dir():  # a real import, so the Import page has history
+        subprocess.run([sys.executable, "-m", "betterdashcams", "import", str(paths["card"]),
+                        "-l", str(library)], check=True, cwd=ROOT, stdout=subprocess.DEVNULL)
     index_dir = work / "search-index"
     if not index_dir.is_dir():
         build_search_index(paths, index_dir)
@@ -124,6 +128,7 @@ def main() -> int:
     s.setValue("search/index", str(index_dir))
     s.setValue("map/tiles", "false")
     s.setValue("combine/output", str(work / "combined"))
+    s.setValue("import/library", str(library))
     s.setValue("map/places", json.dumps([
         {"name": "Home", "lat": demo_card.HOME[0], "lon": demo_card.HOME[1], "radius_m": 300},
         {"name": "Work", "lat": demo_card.WORK[0], "lon": demo_card.WORK[1], "radius_m": 300}]))
@@ -140,6 +145,16 @@ def main() -> int:
     win.ctx.set_card(str(paths["card"]))
     assert wait(app, lambda: win.ctx.scan is not None), "card scan timed out"
     page = {p.title: p for p in win.pages}
+
+    # ---------------------------------------------------------------- Import
+    if "Import" in page:
+        win.show_page("Import")
+        settle(app, 1.5)
+        hist = getattr(page["Import"], "history", None)
+        if hist is not None and hist.rowCount():
+            hist.selectRow(0)
+        settle(app)
+        save(win, out, "import")
 
     # ---------------------------------------------------------------- Card
     win.show_page("Card")

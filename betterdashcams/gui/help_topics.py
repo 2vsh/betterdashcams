@@ -35,9 +35,9 @@ TOPICS: list[Topic] = [
 3. **Run the slow things once.** *Transcribe*, *Find highlights* and
    *Index card* (Event Search) run in the **Jobs** panel at the bottom and save
    their results, so the next time is instant.
-4. **Keep your footage.** The card loops and overwrites old clips. Use
-   `bdc import` (see *Importing footage*) to copy it into a library on your
-   computer first.
+4. **Keep your footage.** The card loops and overwrites old clips. The
+   *Import* page copies it into a library on your computer, automatically
+   when the card is plugged in.
 
 **Keys:** `Ctrl+1` … `Ctrl+9` switch pages, `F1` opens help for the page
 you are on. Hover over a button or table to see what it does.
@@ -206,26 +206,34 @@ Scores add up when several happen together. In the app, use
 `--no-cut` to only list them). Results are in `highlights.json`, which the
 Trip Viewer and Map read.
 """),
-    Topic("Importing footage", """
-# Importing footage
+    Topic("Import", """
+# Import
 
-The card loops: when it is full, the oldest clips are overwritten. Importing
+The card loops: once it is full, the oldest clips are overwritten. **Import**
 copies new clips and photos into a **library** folder on your computer or an
-external drive. Every copy is read back and checked, files already there are
-skipped, and the card is never changed.
+external drive, so you keep them.
 
-```
-bdc import auto -l D:\\Dashcam            # 'auto' finds the mounted card
-bdc import-check auto -l D:\\Dashcam      # is the card safe to format?
-bdc import-watch -l D:\\Dashcam --then all   # import each time the card is inserted
-```
+1. Pick the **Library** folder once (a big drive; never the card).
+2. Tick **Watch for the card** and **Import automatically when it's plugged
+   in**. The card is recognised by its `DCIM/Movie` folder on macOS, Windows
+   and Linux. Or press **Import now**.
+3. **Then** runs the next steps on the new clips: **Combine trips**,
+   **Transcribe** (with the model you pick) and **Find highlights**.
 
-`--then combine,transcribe,highlights` (or `all`) processes the new clips
-right after copying. The library keeps the card's `DCIM` layout plus
-`Combined`, `Transcripts` and `Highlights` folders, and a database of GPS and
-results the Map reads. You can point the app's card box at the library folder
-to browse everything you have imported.
-"""),
+* Every copy is read back and hash-checked before it counts. Files already in
+  the library are skipped; a different file with the same name goes to
+  `Conflicts/` instead of overwriting anything.
+* Copying stops before the library drive has less than **Keep free** left.
+* **Check: safe to wipe?** re-reads the whole card and says *safe to wipe*
+  only when every file is in the library byte for byte. Then format the card
+  in the camera's menu. Nothing is ever deleted from the card.
+* **Browse library** shows everything you have imported on the other pages
+  (Card, Trips, Trip Viewer, Map); **Browse card** goes back to the card.
+* **History** lists every import; double-click one for details.
+
+Command line: `bdc import auto -l <library> --then all`,
+`bdc import-check auto -l <library>`, `bdc import-watch -l <library>`.
+""", page="Import"),
     Topic("Jobs panel", """
 # Jobs panel
 

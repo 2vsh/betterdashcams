@@ -65,8 +65,9 @@ safe to run more than once.
    `/Volumes/Untitled` on a Mac, `/media/<you>/<card>` on Linux.
 4. Open **Trip Viewer**, pick a trip and press Play. Speed, hard brakes and
    locked clips are on the timeline straight away.
-5. Copy the footage off the card before it loops over it:
-   `bdc import auto -l D:\Dashcam` (see [Importing footage](#importing-footage)).
+5. Keep the footage before the card loops over it: on the **Import** page pick
+   a library folder and tick *Import automatically*. From then on, plugging in
+   the card copies everything new (see [Importing footage](#importing-footage)).
 
 From the command line, the same card works with every command:
 
@@ -131,17 +132,22 @@ what would be written first.
   mid-trip the output is split into `_part1`, `_part2`, …
 * Locked clips are put back in their place in the trip. Parking footage is left
   out unless you choose `--kind parking` or `all`.
-* The GPS stays in the source clips; the sidecar maps the video back to them,
-  so the Trip Viewer and Event Search still know the speed and position.
+* The camera's per-second GPS is not part of the joined video, so it is saved
+  next to it: per clip in the `.json` sidecar (the Trip Viewer still shows
+  speed and position after the card has looped over the originals) and as a
+  `.gpx` track for maps and other apps.
+* `--faststart` puts the MP4 index at the front for web streaming. It is off by
+  default because it writes each (multi-GB) file a second time.
 
 ```sh
-bdc trips /Volumes/Untitled
+bdc trips /Volumes/Untitled                                # every trip with its ID
 bdc combine /Volumes/Untitled -o out --date 2026-12-04     # one day
-bdc combine /Volumes/Untitled -o out --trip 57 --dry-run   # preview one trip
+bdc combine /Volumes/Untitled -o out --trip 2026-12-04_125413 --dry-run   # one trip, by its ID
 bdc combine <library> -o out --update     # re-join trips that gained clips since
 ```
 
-`bdc combine` refuses to write inside the card.
+A trip's ID is its start time, so it stays the same when the card loops
+(row numbers shift). `bdc combine` refuses to write inside the card.
 
 ## Trip Viewer
 
@@ -298,31 +304,49 @@ guesses; tune them on real footage.
 
 ## Importing footage
 
-The card loops: once it is full, the oldest clips are overwritten. Importing
-copies new clips and photos into a **library** folder on your computer or an
-external drive, so you keep them.
+![Import: cards plugged in, what's new on them, and every past import](docs/screenshots/import.png)
+
+The card loops: once it is full, the oldest clips are overwritten. The
+**Import** page copies new clips and photos into a **library** folder on your
+computer or an external drive, so you keep them.
+
+1. Pick the **Library** folder once (a big drive; never the card).
+2. Tick **Watch for the card** and **Import automatically when it's plugged
+   in**. The card is recognised by its `DCIM/Movie` folder of camera-named
+   files, on macOS, Windows and Linux. Or press **Import now**.
+3. Under **Then**, choose what happens to the new clips: **Combine trips**,
+   **Transcribe** and **Find highlights**.
+
+How it keeps your footage safe:
+
+* **Verified.** Each file is copied to a `.part` file, read back and compared
+  (BLAKE2b) with the bytes read from the card before it counts as imported.
+* **Deduplicated.** Files already in the library are skipped. A clip the camera
+  locked later (moved into `RO`) is moved to `RO` in the library too. A
+  different file with the same name is kept under `Conflicts/`, never
+  overwritten.
+* **Disk space.** Import stops before the library drive drops below *Keep free*
+  (default 5 GB). Combined videos take about as much space again as the clips.
+* **Never deletes from the card.** **Check: safe to wipe?**
+  (`bdc import-check`) re-reads the whole card and says "safe to wipe" only when
+  every clip and photo is in the library byte for byte. Then format the card in
+  the camera's menu.
+
+The library mirrors the card (`DCIM/…`) plus `Combined/`, `Transcripts/` and
+`Highlights/`, and keeps a database of every clip's GPS and results that the
+Map reads. **Browse library** shows everything you have imported on the other
+pages; every `bdc` command accepts the library folder like a card.
 
 ```sh
-bdc cards                                    # which mounted drive is the dashcam card?
-bdc import auto -l D:\Dashcam                # copy everything new ('auto' = the mounted card)
-bdc import auto -l D:\Dashcam --then all     # ...then combine, transcribe and find highlights
-bdc import-check auto -l D:\Dashcam          # is everything safely copied? (safe to format?)
-bdc import-watch -l D:\Dashcam --then all    # import every time the card is inserted
+bdc cards                                     # which mounted volumes look like the dashcam card
+bdc import auto -l D:\Dashcam --then all      # copy new footage, then combine + transcribe + highlights
+bdc import /Volumes/Untitled -l ~/Dashcam -n  # preview what would be copied
+bdc import-check auto -l ~/Dashcam            # is every file on the card in the library?
+bdc import-watch -l ~/Dashcam --then all      # leave running: imports each time the card is inserted
+bdc library-index -l ~/Dashcam                # read GPS of library clips not indexed yet
 ```
 
-* Every copy is read back and hash-checked. Files already in the library are
-  skipped. The card is never changed, and nothing is ever deleted.
-* A file with the same name but different content goes to `Conflicts/`
-  instead of overwriting anything.
-* It stops before the library drive gets below 5 GB free (`--reserve-gb`).
-* The library mirrors the card (`DCIM/…`) plus `Combined/`, `Transcripts/` and
-  `Highlights/`, and a database of every clip's GPS and results that the Map
-  reads. Every command and the app's card box also accept the library folder,
-  so you can browse everything you have imported.
-* `bdc library-index` reads GPS and durations of library clips that are not
-  indexed yet.
-
-Set the library once with `-l`, or the `BDC_LIBRARY` environment variable.
+The library can also be set with the `BDC_LIBRARY` environment variable.
 
 ## Troubleshooting
 
