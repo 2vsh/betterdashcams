@@ -49,7 +49,7 @@ hidden += pip_hidden
 # Never bundle the big optional extras even if the build machine has them.
 EXCLUDES = ["torch", "torchvision", "transformers", "faster_whisper", "ctranslate2",
             "huggingface_hub", "onnxruntime", "av", "tokenizers", "safetensors", "nvidia",
-            "PIL", "cryptography", "tkinter", "_tkinter", "IPython", "matplotlib", "pytest", "setuptools"]
+            "cryptography", "tkinter", "_tkinter", "IPython", "matplotlib", "pytest", "setuptools"]
 
 ffmpeg_dir = HERE / "ffmpeg"
 ffmpeg_bins = []
