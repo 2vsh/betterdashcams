@@ -17,9 +17,11 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from . import runtime
 
@@ -44,18 +46,77 @@ def installed(name: str) -> bool:
 
 def pip_install(*args: str) -> int:
     """``pip install *args`` into the right place for this install. Prints the command."""
-    if runtime.FROZEN:
-        target = runtime.extras_dir()
-        target.mkdir(parents=True, exist_ok=True)
-        # --only-binary: the app cannot compile anything. --upgrade: with
-        # --target pip otherwise skips packages whose folder already exists.
-        cmd = [*runtime.cli_command(), "_pip", "install", "--target", str(target),
-               "--upgrade", "--only-binary=:all:", "--disable-pip-version-check",
-               "--no-warn-script-location", *args]
-    else:
+    if not runtime.FROZEN:
         cmd = [sys.executable, "-m", "pip", "install", *args]
+        print("  $ " + " ".join(cmd), flush=True)
+        return subprocess.call(cmd)
+    target = runtime.extras_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    _cleanup(target)
+    # pip installs into an empty staging folder, then merge() moves it in. Not
+    # `pip --target extras --upgrade`: that deletes the old copy first, and on
+    # Windows a package this process (or the open app) has loaded, such as
+    # numpy, cannot be deleted, which aborts pip half way through.
+    staging = target.parent / f"_staging-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    # --only-binary: the app cannot compile anything.
+    cmd = [*runtime.cli_command(), "_pip", "install", "--target", str(staging),
+           "--only-binary=:all:", "--disable-pip-version-check", "--no-warn-script-location",
+           *args]
     print("  $ " + " ".join(cmd), flush=True)
-    return subprocess.call(cmd)
+    try:
+        rc = subprocess.call(cmd)
+        if rc == 0:
+            merge(staging, target)
+        return rc
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def merge(staging: Path, target: Path) -> list[str]:
+    """Move every top-level entry of ``staging`` into ``target``, replacing old ones.
+
+    An old entry that cannot be moved aside (Windows: a DLL in it is loaded) is
+    kept, and the new copy dropped; returns those names. Restarting the app and
+    installing again then updates them.
+    """
+    kept = []
+    for item in sorted(staging.iterdir()):
+        dest = target / item.name
+        if dest.exists() or dest.is_symlink():
+            aside = target / f"{item.name}{OLD_SUFFIX}{os.getpid()}"
+            try:
+                os.replace(dest, aside)
+            except OSError:
+                kept.append(item.name)
+                continue
+            _remove(aside)
+        os.replace(item, dest)
+    if kept:
+        print(f"  In use, kept the installed copy of: {', '.join(kept)}. "
+              "Close the app and install again to update them.", flush=True)
+    return kept
+
+
+OLD_SUFFIX = ".old-"
+
+
+def _remove(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p, ignore_errors=True)
+    else:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _cleanup(target: Path) -> None:
+    """Old copies a previous merge could not delete yet (they were loaded then)."""
+    for p in target.glob(f"*{OLD_SUFFIX}*"):
+        _remove(p)
+    for p in target.parent.glob("_staging-*"):
+        shutil.rmtree(p, ignore_errors=True)
 
 
 def run_pip(argv: list[str]) -> int:
