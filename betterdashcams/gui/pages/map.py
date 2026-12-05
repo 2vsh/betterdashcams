@@ -389,8 +389,10 @@ class MapPage(Page):
                 where.append(f"{in_lib:,} library clips")
             if scan is not None:
                 where.append(f"{card_only:,} card-only clips")
+            bad = sum(r.dropped for r in routes)
             self._stats = (f"{gps:,}/{n:,} clips have GPS ({', '.join(where)}) · "
-                           f"{src.misses:,} parsed now, {src.hits:,} from "
+                           + (f"{bad:,} glitch fixes dropped · " if bad else "")
+                           + f"{src.misses:,} parsed now, {src.hits:,} from "
                            + ("library/cache" if lib is not None else "cache"))
             self._refilter()
             if not self._fitted:
@@ -583,7 +585,8 @@ class MapPage(Page):
             ("Avg moving", f"{avg:.0f} km/h" if avg else "—"),
             ("From", self._place_name(a.lat, a.lon) if a else "—"),
             ("To", self._place_name(b.lat, b.lon) if b else "—"),
-            ("GPS", f"{r.gps_clips}/{len(r.clips)} clips, {len(r.points):,} fixes"),
+            ("GPS", f"{r.gps_clips}/{len(r.clips)} clips, {len(r.points):,} fixes"
+                    + (f", {r.dropped} glitches dropped" if r.dropped else "")),
             ("Pins", ", ".join(f"{LANE_LABELS.get(k, k)} {v}" for k, v in counts.items()) or "none"),
         ]
         p = self.pick

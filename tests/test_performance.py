@@ -19,7 +19,7 @@ def _lib_with_gps(tmp_path, n=5):
         cid = lib.record(clip, f"DCIM/Movie/{name}", 10, "h")
         with lib.db() as con:
             # Clip 2 has no fix; the others 3 points, inserted out of order.
-            pts = [] if i == 2 else [(cid, t, None, 41 + i + t / 100, -87.0, 50.0, 0.0)
+            pts = [] if i == 2 else [(cid, t, None, 41 + i + t / 10000, -87.0, 50.0, 0.0)
                                      for t in (2.0, 0.0, 1.0)]
             con.executemany("INSERT INTO gps VALUES (?,?,?,?,?,?,?)", pts)
             con.execute("UPDATE clips SET gps_points=? WHERE id=?", (len(pts), cid))

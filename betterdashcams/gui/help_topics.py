@@ -186,6 +186,10 @@ whatever is on the card.
 **Places:** right-click the map → *Add a place here* to name it (Home,
 Work). The *Frequent stops* table lists where trips most often start and end.
 
+**GPS glitches** (a corrupt second that claims a fix at 0° longitude, a
+position out of range, or a jump no car could drive) are dropped before
+anything is drawn or measured; the trip details say how many.
+
 The street map comes from OpenStreetMap; only what is on screen is downloaded
 and it is cached for 30 days. Untick **Map tiles** to stay fully offline.
 """, page="Map"),

@@ -31,8 +31,8 @@ from ..combine.trips import DEFAULT_GAP_SECONDS, group_trips
 from ..highlights import braking, gps
 from .geo import cache_dir, haversine_m
 
-INDEX_VERSION = 1
-MAX_PLAUSIBLE_KMH = 300.0  # a jump faster than this between fixes is a GPS glitch
+INDEX_VERSION = 2  # 2: fixes go through gps.drop_glitches (old caches held glitches)
+MAX_PLAUSIBLE_KMH = gps.MAX_PLAUSIBLE_KMH  # a jump faster than this between fixes is a GPS glitch
 BREAK_S = 5.0  # no fix for longer than this: lift the pen when drawing the route
 
 
@@ -81,6 +81,7 @@ class TripRoute:
     max_kmh: float | None = None
     moving_s: float = 0.0  # seconds above 5 km/h
     gps_clips: int = 0
+    dropped: int = 0         # glitch fixes filtered out
     bbox: tuple[float, float, float, float] | None = None  # lat0, lon0, lat1, lon1
 
     @property
@@ -315,6 +316,9 @@ def build_routes(
             offset += dur
         if not route.clips:
             continue
+        # Glitches across clip boundaries (and in GPS cached by older
+        # versions): one bad fix would draw a line across an ocean.
+        route.points, route.dropped = gps.drop_glitches(route.points, lambda p: (p.t, p.lat, p.lon))
         _stats(route)
         for ci, (off, g, detail, score) in brakes:
             _pin(route, ci, off, "brake", f"brake {g:.2f} g", detail, score)

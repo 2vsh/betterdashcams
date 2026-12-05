@@ -149,6 +149,12 @@ class GpsPoint:
     bearing: float | None
 
 
+def _clean(points: list[GpsPoint]) -> list[GpsPoint]:
+    """One clip's points without GPS glitches (see ``gps.drop_glitches``)."""
+    from .highlights.gps import drop_glitches
+    return drop_glitches(points, lambda p: (p.t, p.lat, p.lon))[0]
+
+
 # ------------------------------------------------------------------ default location
 def _config_file() -> Path:
     if sys.platform == "win32":
@@ -344,7 +350,7 @@ class Library:
         with self.db() as con:
             rows = con.execute("SELECT * FROM gps WHERE clip_id=? ORDER BY t",
                                (clip_id(cid),)).fetchall()
-        return [GpsPoint(**dict(r)) for r in rows]
+        return _clean([GpsPoint(**dict(r)) for r in rows])
 
     def gps_many(self, ids: list[str] | None = None) -> dict[str, list[GpsPoint]]:
         """GPS of many clips in one connection: ``{clip_id: points by t}``.
@@ -364,6 +370,8 @@ class Library:
                     q += f" WHERE clip_id IN ({','.join('?' * len(part))})"
                 for r in con.execute(q + " ORDER BY clip_id, t", part or ()):
                     out.setdefault(r["clip_id"], []).append(GpsPoint(*r))
+        # Rows imported before the glitch filter existed may hold bad fixes.
+        out = {k: v for k, v in ((k, _clean(v)) for k, v in out.items()) if v}
         return out
 
     def track(self, since: datetime | None = None, until: datetime | None = None,
@@ -386,7 +394,14 @@ class Library:
             return []
         with self.db() as con:
             rows = con.execute(q + " ORDER BY c.start, c.seq, g.t", args).fetchall()
-        return [GpsPoint(*r) for r in rows]
+        out: list[GpsPoint] = []
+        run: list[GpsPoint] = []
+        for p in (GpsPoint(*r) for r in rows):
+            if run and p.clip_id != run[-1].clip_id:
+                out += _clean(run)
+                run = []
+            run.append(p)
+        return out + _clean(run)
 
     # ---------------------------------------------------------------- results
     def put_result(self, cid: str, kind: str, data: Any) -> None:

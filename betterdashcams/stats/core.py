@@ -32,9 +32,8 @@ from ..combine.trips import DEFAULT_GAP_SECONDS, group_trips
 from ..highlights import braking, gps
 from ..mapview.geo import haversine_m
 
-MAX_PLAUSIBLE_KMH = 250.0   # implied speed between two fixes above this = glitch
+MAX_PLAUSIBLE_KMH = gps.MAX_PLAUSIBLE_KMH  # implied speed between two fixes above this = glitch
 MAX_SPEED_KMH = 250.0       # reported speed above this = glitch
-SPIKE_M = 150.0             # a fix this far off both neighbours that agree = spike
 STEP_S = 5.0                # fixes further apart than this are a gap
 BRIDGE_S = 120.0            # bridge gaps up to this long (tunnels) with a straight line
 MOVING_KMH = 5.0            # above this the car is moving
@@ -218,46 +217,9 @@ class Fix:
 
 
 def clean_fixes(fixes: list[Fix]) -> tuple[list[Fix], int]:
-    """Drop GPS glitches. Returns (kept fixes, number dropped)."""
-    ok = [f for f in fixes
-          if -90 <= f.lat <= 90 and -180 <= f.lon <= 180 and not (abs(f.lat) < 1e-6 and abs(f.lon) < 1e-6)]
-    dropped = len(fixes) - len(ok)
-
-    # Spikes: far from both neighbours that are themselves close together.
-    keep: list[Fix] = []
-    for i, f in enumerate(ok):
-        if 0 < i < len(ok) - 1:
-            a, b = ok[i - 1], ok[i + 1]
-            if b.t - a.t <= 2 * STEP_S:
-                # Short-circuit: almost every fix is near its neighbour, so
-                # one distance usually settles it (this loop was most of the
-                # stats page's time).
-                da = haversine_m(a.lat, a.lon, f.lat, f.lon)
-                if da > SPIKE_M:
-                    db = haversine_m(f.lat, f.lon, b.lat, b.lon)
-                    if db > SPIKE_M and haversine_m(a.lat, a.lon, b.lat, b.lon) < min(da, db) / 2:
-                        dropped += 1
-                        continue
-        keep.append(f)
-
-    # Impossible jumps: drop the later fix until the track is plausible again.
-    # After a long gap any jump is fine (new segment); after 3 drops in a row
-    # accept the new position (the earlier fix was the bad one).
-    out: list[Fix] = []
-    streak = 0
-    for f in keep:
-        if out:
-            p = out[-1]
-            dt = f.t - p.t
-            if 0 < dt <= BRIDGE_S and streak < 3:
-                v = haversine_m(p.lat, p.lon, f.lat, f.lon) / dt * 3.6
-                if v > MAX_PLAUSIBLE_KMH:
-                    dropped += 1
-                    streak += 1
-                    continue
-        streak = 0
-        out.append(f)
-
+    """Drop GPS glitches (shared filter: ``gps.drop_glitches``). Returns
+    (kept fixes, number dropped)."""
+    out, dropped = gps.drop_glitches(fixes, lambda f: (f.t, f.lat, f.lon))
     for f in out:
         if f.kmh is not None and not (0 <= f.kmh <= MAX_SPEED_KMH):
             f.kmh = None
