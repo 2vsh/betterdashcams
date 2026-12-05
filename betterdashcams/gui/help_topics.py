@@ -207,6 +207,34 @@ per trip. GPS glitches are filtered out and short gaps (tunnels) are bridged.
 
 Command line: `bdc stats --by week`, `--csv`, `--json`.
 """, page="Stats"),
+    Topic("Export", """
+# Export
+
+Make a **highlight reel** or export **one stretch of footage**, with speed,
+date/time, a mini-map and a label burned into the video.
+
+* **Highlight reel** tab: pick the folder holding `highlights.json` (from
+  *Find highlights* / `bdc highlights`), select moments (or use *top N*) and
+  press **Export reel of selected**. Each moment gets the seconds before and
+  after you set (at most *max*), a label such as "Hard braking: 0.45 g", and a
+  short fade.
+* **Single clip** tab: pick the start and length (or **Use selected moment**).
+  The table shows which clips it joins and the stats show GPS coverage and
+  top speed before you start.
+* **Preview frame** renders one frame with the overlay, in a few seconds.
+* **Overlay** row: turn parts on or off, mph or km/h, output height (never
+  upscaled; *source* keeps 4K), encoder (*h264_nvenc* on NVIDIA,
+  *h264_videotoolbox* on a Mac are much faster) and quality (CRF, lower is
+  better). **Stream copy** skips encoding: instant, but no overlay and cuts land
+  on keyframes.
+
+Exports go to the output folder (default `Exports` in the library) with a
+`.json` file listing every segment and its source clips; the list on the right
+shows them, double-click to play.
+
+Command line: `bdc export reel <card or library> --top 8`,
+`bdc export clip <card> --at 2026-12-04T16:54:50 --before 10 --after 20`.
+""", page="Export"),
     Topic("Incident report", """
 # Incident report
 

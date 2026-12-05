@@ -22,6 +22,7 @@ Everything runs on your own computer. The SD card is only ever read.
 [Transcribe](#transcribe) ·
 [Highlights](#highlights) ·
 [Event Search](#event-search) ·
+[Export reels and clips](#export-reels-and-clips) ·
 [Incident report](#incident-report) ·
 [Driving stats](#driving-stats) ·
 [Importing footage](#importing-footage) ·
@@ -334,6 +335,48 @@ Hits on card clips are mapped into combined trip videos through their `.json`
 sidecar, so nothing needs re-indexing. Scores and prompt wording are first
 guesses; tune them on real footage.
 
+## Export reels and clips
+
+![The Export page: highlight moments, overlay options and a preview frame with speed, time and mini-map](docs/screenshots/export.png)
+
+Share a drive: the **Export** page (or `bdc export`) makes a highlight reel or
+exports any stretch of footage, with the speed, the camera's date and time, a
+mini-map and a label burned into the video.
+
+* **Highlight reel**: pick moments from `highlights.json` (see
+  [Highlights](#highlights)) or take the top N. Each gets a few seconds before
+  and after (default 6 and 6, at most 25 s), a label like "Hard braking:
+  0.45 g, 72 -> 40 km/h", and a short fade. Segments join without a second
+  encode.
+* **Single clip**: any start and length; it joins clips across file boundaries
+  but stops at a gap in recording. The page shows which clips it uses, GPS
+  coverage and top speed first.
+* **Preview frame** renders one frame with the overlay in a few seconds.
+* **Overlay**: speed (mph or km/h) and date/time bottom left, a north-up
+  mini-map of the route with a moving dot, scale bar and coordinates bottom
+  right, the label top left. Each part can be turned off. No map download is
+  needed: the map is drawn from GPS alone.
+* **Speed of export**: overlays mean re-encoding. The default is 1080p
+  (never upscaled; *source* keeps 4K) with libx264; `h264_nvenc` (NVIDIA),
+  `h264_videotoolbox` (Mac) and `h264_qsv` (Intel) are much faster.
+  **Stream copy** is instant but has no overlay, and cuts land on keyframes.
+* Output goes to `Exports` in the library (else `./exports`), each video with a
+  `.json` file listing its segments, source clips and in/out points, GPS
+  coverage and top speed. The card is never written to.
+
+```sh
+bdc export reel ~/Dashcam                                  # every moment in Highlights/highlights.json
+bdc export reel /Volumes/Untitled --highlights highlights/highlights.json --top 8
+bdc export reel ~/Dashcam --pick 1,4,5 --pre 4 --post 8 -o reel.mp4
+bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --before 10 --after 20
+bdc export clip ~/Dashcam --from 2026-12-04T16:54 --to 2026-12-04T16:58 --overlay speed,map --units kmh
+bdc export clip /Volumes/Untitled --at 2026-12-04T16:54:50 --copy -o ~/Desktop   # instant, no overlay
+bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --still preview.png         # one frame, to check the look
+```
+
+The overlay is drawn by FFmpeg's libass when it has it, and with Pillow
+otherwise (Homebrew's FFmpeg has no libass): `--renderer auto|libass|pillow`.
+
 ## Incident report
 
 ![The first two pages of an incident report: the facts and a still, then the route and speed around the moment](docs/screenshots/report.png)
@@ -466,6 +509,7 @@ betterdashcams/
   importer/       verified card import (`bdc import`, `import-check`, `import-watch`, `cards`)
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
   mapview/        trip routes, pins, places and filters for the Map page
+  export/         reels and clips with burned-in overlays (`bdc export reel|clip`)
   viewer/         timeline model for the Trip Viewer
   report/         incident report PDF (`bdc report`): data, static map, layout
   stats/          driving stats per trip/day/week/month (`bdc stats`, Stats page)

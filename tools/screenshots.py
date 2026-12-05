@@ -268,6 +268,26 @@ def main() -> int:
     settle(app, 0.8)
     save(win, out, "map")
 
+    # ---------------------------------------------------------------- Export
+    if "Export" in page:
+        ex = page["Export"]
+        win.show_page("Export")
+        ex.source.setCurrentText("Card")
+        ex.output.set_path(str(work / "exports"))
+        ex.hl_folder.set_path(str(paths["highlights"]))
+        settle(app)
+        from PySide6.QtCore import QItemSelectionModel
+        sm = ex.moment_table.selectionModel()
+        for r in range(min(3, ex.moment_table.rowCount())):
+            sm.select(ex.moment_table.model().index(r, 0),
+                      QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        if ex.moment_table.rowCount():
+            ex._reel(still=True)
+            wait(app, lambda: ex._preview_pix is not None, 120)
+        settle(app, 0.8)
+        ex._scale_preview()
+        save(win, out, "export")
+
     # ---------------------------------------------------------------- Stats
     if "Stats" in page:
         st = page["Stats"]
