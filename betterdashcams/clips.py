@@ -112,7 +112,9 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False) -> list[Clip]:
 
     Hidden files (including macOS ``._*`` AppleDouble files) are skipped. If
     the same clip (same sequence number and camera) appears twice, for example
-    in both the loop folder and RO, the first one found is kept.
+    in both the loop folder and RO, one copy is kept and it is marked locked if
+    either copy is locked (the loop folder is walked before RO, so "first
+    found" alone would drop the lock).
     """
     base = find_dcim(root)
     found: dict[tuple[int, str, bool], Clip] = {}
@@ -125,7 +127,9 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False) -> list[Clip]:
             if clip is None or (clip.is_photo and not photos):
                 continue
             key = (clip.seq, clip.camera, clip.is_photo)
-            found.setdefault(key, clip)
+            prev = found.get(key)
+            if prev is None or (clip.locked and not prev.locked):
+                found[key] = clip
     return sorted(found.values(), key=lambda c: (c.start, c.seq, c.camera))
 
 

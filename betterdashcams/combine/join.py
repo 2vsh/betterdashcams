@@ -91,7 +91,8 @@ def join_trip(
             log(f"  exists, skipping: {out} (use --overwrite)")
             continue
         tmp_out = out.with_suffix(".partial.mp4")
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as lst:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
+                                         encoding="utf-8") as lst:
             for clip in run:
                 lst.write(_concat_line(clip.path))
             list_path = lst.name

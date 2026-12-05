@@ -85,15 +85,17 @@ class AppContext(QObject):
         card = self.card
 
         def done(result: CardScan):
-            self.scanning = False
-            if card != self.card:  # user picked another card meanwhile
+            if card != self.card:  # user picked another card meanwhile; its scan is still running
                 return
+            self.scanning = False
             self.scan = result
             self.status.emit(f"Scanned {card}: {len(result.videos)} clips, "
                              f"{len(result.photos)} photos in {result.seconds:.1f}s")
             self.card_scanned.emit(result)
 
         def fail(msg: str):
+            if card != self.card:
+                return
             self.scanning = False
             self.status.emit(f"Scan failed: {msg.splitlines()[0]}")
 

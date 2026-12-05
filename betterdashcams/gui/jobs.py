@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -67,6 +68,9 @@ class Job:
 
     @property
     def command(self) -> str:
+        # Quote for the shell the user would paste it into (cmd.exe on Windows).
+        if sys.platform == "win32":
+            return "bdc " + subprocess.list2cmdline(self.args)
         return "bdc " + " ".join(shlex.quote(a) for a in self.args)
 
     @property

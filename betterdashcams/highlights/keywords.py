@@ -22,6 +22,9 @@ DEFAULT_KEYWORDS = [
 
 def compile_keywords(words: list[str]) -> re.Pattern:
     parts = sorted({w.strip().lower() for w in words if w.strip()}, key=len, reverse=True)
+    if not parts:
+        # An empty alternation would match at every word boundary.
+        return re.compile(r"(?!x)x")
     return re.compile(r"\b(" + "|".join(re.escape(p) for p in parts) + r")\w*", re.I)
 
 
@@ -41,12 +44,24 @@ def detect_keywords(doc: dict | None, pattern: re.Pattern) -> list[Event]:
     events = []
     for seg in doc.get("segments", []):
         text = seg.get("text", "")
+        seg_start = float(seg.get("start", 0.0))
+        # Locate each timed word in the text, in order, so a match maps to the
+        # word it starts in (the first word that merely contains the same
+        # letters may be an earlier, unrelated one).
+        spans, cursor = [], 0
+        for w in seg.get("words") or []:
+            token = str(w.get("word", "")).strip()
+            if not token:
+                continue
+            i = text.find(token, cursor)
+            if i < 0:
+                continue
+            spans.append((i, i + len(token), w))
+            cursor = i + len(token)
         for m in pattern.finditer(text):
-            at = float(seg.get("start", 0.0))
-            # Use word timing when the transcript has it.
-            key = m.group(1).split()[0].lower()
-            for w in seg.get("words") or []:
-                if key in w.get("word", "").lower():
+            at = seg_start
+            for lo, hi, w in spans:
+                if lo <= m.start() < hi:
                     at = float(w.get("start", at))
                     break
             events.append(Event("keyword", round(at, 2), 1.0,
