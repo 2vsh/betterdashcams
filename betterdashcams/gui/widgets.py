@@ -1,0 +1,175 @@
+"""Small building blocks shared by pages."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterable, Sequence
+
+from PySide6.QtCore import QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QWidget,
+)
+
+
+def open_path(path: str | Path) -> None:
+    """Open a file or folder with the system's default app (Finder / Explorer / player)."""
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def human_size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.2f} TB"
+
+
+class PathPicker(QWidget):
+    """Line edit + Browse + Open. Remembers its value under ``settings_key``."""
+
+    changed = Signal(str)
+
+    def __init__(self, settings_key: str | None = None, placeholder: str = "",
+                 default: str = "", parent=None):
+        super().__init__(parent)
+        self.key = settings_key
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText(placeholder)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse)
+        open_btn = QPushButton("Open")
+        open_btn.setToolTip("Show this folder in Finder / Explorer")
+        open_btn.clicked.connect(lambda: self.path() and open_path(self.path()))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(browse)
+        lay.addWidget(open_btn)
+        if self.key:
+            self.edit.setText(str(QSettings().value(self.key, default) or ""))
+        else:
+            self.edit.setText(default)
+        self.edit.editingFinished.connect(self._commit)
+
+    def path(self) -> str:
+        return self.edit.text().strip()
+
+    def set_path(self, path: str) -> None:
+        self.edit.setText(path)
+        self._commit()
+
+    def _browse(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Choose folder", self.path() or str(Path.home()))
+        if d:
+            self.set_path(d)
+
+    def _commit(self) -> None:
+        if self.key:
+            QSettings().setValue(self.key, self.path())
+        self.changed.emit(self.path())
+
+
+class StatGrid(QFrame):
+    """A compact grid of label: value pairs."""
+
+    def __init__(self, columns: int = 4, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.StyledPanel)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(8, 6, 8, 6)
+        self.grid.setHorizontalSpacing(16)
+        self.grid.setVerticalSpacing(2)
+        self.columns = columns
+
+    def set_items(self, items: Sequence[tuple[str, object]]) -> None:
+        while self.grid.count():
+            w = self.grid.takeAt(0).widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        for i, (k, v) in enumerate(items):
+            r, c = divmod(i, self.columns)
+            key = QLabel(f"{k}:")
+            key.setStyleSheet("color: palette(placeholder-text);")
+            val = QLabel(f"<b>{v}</b>")
+            val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.grid.addWidget(key, r, c * 2, Qt.AlignRight)
+            self.grid.addWidget(val, r, c * 2 + 1, Qt.AlignLeft)
+        self.grid.setColumnStretch(self.columns * 2, 1)
+
+
+class _Item(QTableWidgetItem):
+    """Sorts by the raw value (numbers, dates) instead of the display text."""
+
+    def __init__(self, text: str, key):
+        super().__init__(text)
+        self.key = key
+
+    def __lt__(self, other):
+        try:
+            return self.key < other.key
+        except TypeError:
+            return str(self.key) < str(other.key)
+
+
+class DataTable(QTableWidget):
+    """Read-only, sortable table filled from rows of (display, sort key) cells.
+
+    ``set_rows(rows, payloads)``: each row is a list of cell values; a cell may be
+    a plain value or a ``(text, sort_key)`` tuple. ``payloads[i]`` is stored on
+    the row and returned by ``payload(row)`` / ``selected_payloads()``.
+    """
+
+    def __init__(self, headers: Sequence[str], stretch_last: bool = True, parent=None):
+        super().__init__(0, len(headers), parent)
+        self.headers = list(headers)
+        self.setHorizontalHeaderLabels(self.headers)
+        self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(20)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setAlternatingRowColors(True)
+        self.setWordWrap(False)
+        hh = self.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Interactive)
+        hh.setStretchLastSection(stretch_last)
+        hh.setSortIndicator(0, Qt.AscendingOrder)
+
+    def set_rows(self, rows: Iterable[Sequence], payloads: Sequence | None = None) -> None:
+        self.setSortingEnabled(False)
+        rows = list(rows)
+        self.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, cell in enumerate(row):
+                text, key = cell if isinstance(cell, tuple) else (cell, cell)
+                item = _Item("" if text is None else str(text), key if key is not None else "")
+                if isinstance(key, (int, float)) and not isinstance(key, bool):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if c == 0 and payloads is not None:
+                    item.setData(Qt.UserRole, payloads[r])
+                self.setItem(r, c, item)
+        self.setSortingEnabled(True)
+        self.resizeColumnsToContents()
+        for c in range(self.columnCount()):
+            self.setColumnWidth(c, min(self.columnWidth(c), 420))
+
+    def payload(self, row: int):
+        item = self.item(row, 0)
+        return item.data(Qt.UserRole) if item else None
+
+    def selected_payloads(self) -> list:
+        return [self.payload(i.row()) for i in self.selectionModel().selectedRows()]
+
+    def filter_rows(self, text: str) -> int:
+        """Hide rows that don't contain ``text`` in any cell. Returns rows shown."""
+        text = text.lower().strip()
+        shown = 0
+        for r in range(self.rowCount()):
+            hit = not text or any(
+                text in (self.item(r, c).text().lower() if self.item(r, c) else "")
+                for c in range(self.columnCount()))
+            self.setRowHidden(r, not hit)
+            shown += hit
+        return shown

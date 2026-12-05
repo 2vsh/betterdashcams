@@ -31,6 +31,29 @@ bdc combine /Volumes/Untitled -o out --date 2026-12-04       # one day
 bdc combine /Volumes/Untitled -o out --trip 57 --dry-run     # preview one trip
 ```
 
+## Desktop app
+
+```sh
+pip install -e '.[gui,transcribe]'
+bdc gui            # or: bdc-gui
+```
+
+On Windows, `install.bat` sets everything up and puts a **Betterdashcams**
+shortcut on the desktop. The app uses Qt (PySide6), so it looks native on macOS
+and Windows. It has a page per feature:
+
+* **Card**: totals, a per-day breakdown and every clip on the card (filterable,
+  double-click to play).
+* **Trips & Combine**: trips with length, size, locked clips, gaps and whether
+  they are already combined; pick some (or all) and combine.
+* **Transcribe**: run Whisper with any model/device, see coverage of the card,
+  and search everything that was said.
+
+Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
+the window never freezes, jobs queue up and can be cancelled, and each job shows
+progress, elapsed time, ETA and its full log (including the exact command, so
+you can rerun it in a terminal).
+
 The card is only read. `bdc combine` refuses to write inside it.
 
 ## How clips become trips
@@ -60,7 +83,21 @@ betterdashcams/
   ffmpeg.py       ffprobe/ffmpeg helpers
   cli.py          `bdc` entry point; each feature registers its subcommands
   combine/        trips + lossless join (`bdc trips`, `bdc combine`)
+  transcribe/     offline speech-to-text (`bdc transcribe`, `bdc transcribe-search`)
+  gui/            desktop app (`bdc gui`)
+    app.py        window: card bar, page list, jobs panel
+    jobs.py       runs `bdc` subcommands in the background
+    pages/        one module per feature, listed in pages/__init__.py
 ```
+
+### Adding a feature to the app
+
+1. Give it a `bdc` subcommand. Print lines starting with `[i/n]` and the GUI
+   shows a progress bar and ETA for free.
+2. Add `betterdashcams/gui/pages/<feature>.py` with a `Page` subclass (see
+   `pages/base.py`; `pages/combine.py` is a full example). Read the card from
+   `self.ctx.scan`, start work with `self.ctx.jobs.submit(title, [args...])`.
+3. Add the class to `PAGES` in `pages/__init__.py`.
 
 ## Tests
 

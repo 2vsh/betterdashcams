@@ -1,0 +1,309 @@
+"""Background jobs: each one is a ``bdc ...`` subprocess.
+
+Running the CLI in its own process keeps the window responsive, lets the user
+cancel cleanly, and means every GUI action is also reproducible from the
+terminal (the exact command is shown in the job log).
+
+Progress protocol: any output line starting with ``[i/n]`` moves the job's
+progress bar to i of n. New CLI features get a progress bar for free by
+printing lines in that shape.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton,
+    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+PROGRESS_RE = re.compile(r"^\s*\[(\d+)/(\d+)\]")
+
+QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
+
+
+def fmt_secs(sec: float | None) -> str:
+    if sec is None:
+        return ""
+    sec = int(sec)
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+def console_python() -> str:
+    """The interpreter to run ``bdc`` with. On Windows the GUI runs under
+    pythonw.exe, which has no stdout, so use the python.exe next to it (Qt hides
+    its console window)."""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
+        return str(exe.parent / "python.exe")
+    return str(exe)
+
+
+@dataclass
+class Job:
+    id: int
+    title: str
+    args: list[str]
+    state: str = QUEUED
+    done: int = 0
+    total: int = 0
+    exit_code: int | None = None
+    started: float | None = None
+    finished: float | None = None
+    last_line: str = ""
+    log: list[str] = field(default_factory=list)
+    on_finish: object = None  # callable(job) run on the UI thread when it ends
+    process: QProcess | None = None
+
+    @property
+    def command(self) -> str:
+        return "bdc " + " ".join(shlex.quote(a) for a in self.args)
+
+    @property
+    def elapsed(self) -> float | None:
+        if self.started is None:
+            return None
+        return (self.finished or time.monotonic()) - self.started
+
+    @property
+    def eta(self) -> float | None:
+        if self.state != RUNNING or not self.total or not self.done:
+            return None
+        return self.elapsed / self.done * (self.total - self.done)
+
+
+class JobManager(QObject):
+    """Queue of ``bdc`` subprocesses. Runs ``max_parallel`` at a time (default 1,
+    since ffmpeg and Whisper already use every core)."""
+
+    changed = Signal(object)  # Job
+    output = Signal(object, str)  # Job, line
+    finished = Signal(object)  # Job
+
+    def __init__(self, parent=None, max_parallel: int = 1, program: list[str] | None = None):
+        super().__init__(parent)
+        self.jobs: list[Job] = []
+        self.max_parallel = max_parallel
+        # How to launch the CLI. Same interpreter as the GUI, so the same install.
+        self.program = program or [console_python(), "-m", "betterdashcams"]
+        self._next_id = 1
+
+    # ------------------------------------------------------------------ API
+    def submit(self, title: str, args: list[str], on_finish=None) -> Job:
+        job = Job(self._next_id, title, list(args), on_finish=on_finish)
+        self._next_id += 1
+        job.log.append(f"$ {job.command}")
+        self.jobs.append(job)
+        self.changed.emit(job)
+        self._pump()
+        return job
+
+    def cancel(self, job: Job) -> None:
+        if job.state == QUEUED:
+            job.state = CANCELLED
+            self.changed.emit(job)
+        elif job.state == RUNNING and job.process is not None:
+            job.state = CANCELLED
+            job.process.kill()
+
+    def running(self) -> list[Job]:
+        return [j for j in self.jobs if j.state == RUNNING]
+
+    def active(self) -> list[Job]:
+        return [j for j in self.jobs if j.state in (QUEUED, RUNNING)]
+
+    # ------------------------------------------------------------ internals
+    def _pump(self) -> None:
+        while len(self.running()) < self.max_parallel:
+            nxt = next((j for j in self.jobs if j.state == QUEUED), None)
+            if nxt is None:
+                return
+            self._start(nxt)
+
+    def _start(self, job: Job) -> None:
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONUNBUFFERED", "1")
+        env.insert("PYTHONIOENCODING", "utf-8")
+        proc.setProcessEnvironment(env)
+        buf = bytearray()
+
+        def read():
+            buf.extend(bytes(proc.readAllStandardOutput()))
+            # Treat \r as a line end too, so tools that redraw a line still show progress.
+            while True:
+                idx = min((i for i in (buf.find(b"\n"), buf.find(b"\r")) if i >= 0), default=-1)
+                if idx < 0:
+                    break
+                line = buf[:idx].decode("utf-8", "replace")
+                del buf[: idx + 1]
+                if line.strip():
+                    self._line(job, line)
+
+        def done(code, _status=None):
+            read()
+            if buf.strip():
+                self._line(job, buf.decode("utf-8", "replace"))
+            job.exit_code = code
+            job.finished = time.monotonic()
+            if job.state != CANCELLED:
+                job.state = DONE if code == 0 else FAILED
+                if job.state == DONE and job.total:
+                    job.done = job.total
+            job.log.append(f"[exit {code}] {job.state} after {fmt_secs(job.elapsed)}")
+            job.process = None
+            proc.deleteLater()
+            self.changed.emit(job)
+            self.finished.emit(job)
+            if callable(job.on_finish):
+                job.on_finish(job)
+            self._pump()
+
+        def error(err):
+            if err == QProcess.FailedToStart:
+                self._line(job, f"could not start: {proc.errorString()}")
+                done(-1)
+
+        proc.readyReadStandardOutput.connect(read)
+        proc.finished.connect(done)
+        proc.errorOccurred.connect(error)
+        job.process = proc
+        job.state = RUNNING
+        job.started = time.monotonic()
+        self.changed.emit(job)
+        proc.start(self.program[0], self.program[1:] + job.args)
+
+    def _line(self, job: Job, line: str) -> None:
+        job.log.append(line)
+        job.last_line = line.strip()
+        m = PROGRESS_RE.match(line)
+        if m:
+            job.done, job.total = int(m[1]), int(m[2])
+        self.output.emit(job, line)
+        self.changed.emit(job)
+
+
+class JobsPanel(QWidget):
+    """Table of every job plus the full log of the selected one."""
+
+    COLS = ["#", "Job", "State", "Progress", "Elapsed", "ETA", "Latest output"]
+
+    def __init__(self, manager: JobManager, parent=None):
+        super().__init__(parent)
+        self.manager = manager
+        self.rows: dict[int, int] = {}
+
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hh = self.table.horizontalHeader()
+        for i in range(len(self.COLS) - 1):
+            hh.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(len(self.COLS) - 1, QHeaderView.Stretch)
+        self.table.itemSelectionChanged.connect(self._show_selected)
+
+        self.log = QPlainTextEdit(readOnly=True)
+        self.log.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 9))
+        self.log.setMaximumBlockCount(20000)
+
+        self.cancel_btn = QPushButton("Cancel job")
+        self.cancel_btn.clicked.connect(self._cancel)
+        self.clear_btn = QPushButton("Clear finished")
+        self.clear_btn.clicked.connect(self._clear)
+        self.summary = QLabel()
+
+        bar = QHBoxLayout()
+        bar.addWidget(self.summary, 1)
+        bar.addWidget(self.clear_btn)
+        bar.addWidget(self.cancel_btn)
+
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(self.table)
+        split.addWidget(self.log)
+        split.setSizes([600, 500])
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.addLayout(bar)
+        lay.addWidget(split)
+
+        manager.changed.connect(self._update)
+        manager.output.connect(self._append)
+        self._update_summary()
+
+    def selected(self) -> Job | None:
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.table.item(rows[0].row(), 0)
+        if item is None:  # row is being filled in
+            return None
+        jid = int(item.text())
+        return next((j for j in self.manager.jobs if j.id == jid), None)
+
+    def _update(self, job: Job) -> None:
+        row = self.rows.get(job.id)
+        if row is None:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            self.rows[job.id] = row
+            if self.selected() is None or job.state in (QUEUED, RUNNING):
+                self.table.selectRow(row)
+        prog = f"{job.done}/{job.total}  {job.done / job.total:.0%}" if job.total else ""
+        vals = [str(job.id), job.title, job.state, prog, fmt_secs(job.elapsed),
+                fmt_secs(job.eta), job.last_line]
+        for c, v in enumerate(vals):
+            item = self.table.item(row, c)
+            if item is None:
+                item = QTableWidgetItem()
+                self.table.setItem(row, c, item)
+            item.setText(v)
+            if c == 6:
+                item.setToolTip(job.command)
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        jobs = self.manager.jobs
+        n = {s: sum(1 for j in jobs if j.state == s) for s in (QUEUED, RUNNING, DONE, FAILED)}
+        self.summary.setText(f"{n[RUNNING]} running, {n[QUEUED]} queued, {n[DONE]} done, "
+                             f"{n[FAILED]} failed")
+        sel = self.selected()
+        self.cancel_btn.setEnabled(bool(sel and sel.state in (QUEUED, RUNNING)))
+
+    def _show_selected(self) -> None:
+        job = self.selected()
+        self.log.setPlainText("\n".join(job.log) if job else "")
+        self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
+        self._update_summary()
+
+    def _append(self, job: Job, line: str) -> None:
+        if self.selected() is job:
+            self.log.appendPlainText(line)
+
+    def _cancel(self) -> None:
+        job = self.selected()
+        if job:
+            self.manager.cancel(job)
+
+    def _clear(self) -> None:
+        self.manager.jobs = [j for j in self.manager.jobs if j.state in (QUEUED, RUNNING)]
+        self.table.setRowCount(0)
+        self.rows.clear()
+        for j in self.manager.jobs:
+            self._update(j)
+        self.log.clear()
+        self._update_summary()
