@@ -112,15 +112,20 @@ echo  or press any key to try anyway.
 pause >nul
 :space_ok
 
-rem Reuse .venv only if its python and pip both work; an earlier run that ran
-rem out of space can leave one without pip.
-if not exist "%VENV%\Scripts\python.exe" goto :make_venv
+rem Recovery from failed or interrupted runs: MARKER is created before installing
+rem into .venv and deleted only after the install checks out. If a run dies for
+rem any reason (error, full disk, Ctrl+C, closed window, power loss), the next run
+rem finds it and rebuilds .venv from scratch. Downloads are cached, so it is quick.
+set "MARKER=%VENV%\.install-incomplete"
+if not exist "%VENV%\" goto :make_venv
+if exist "%MARKER%" goto :broken_venv
+if not exist "%VENV%\Scripts\python.exe" goto :broken_venv
 "%VENV%\Scripts\python.exe" -m pip --version >nul 2>nul
 if errorlevel 1 goto :broken_venv
 echo [3/4] Reusing existing environment in .venv
 goto :venv_done
 :broken_venv
-echo [3/4] Existing .venv is broken or incomplete, rebuilding it
+echo [3/4] The last install did not finish ^(or .venv is broken^). Cleaning up and starting fresh.
 rmdir /s /q "%VENV%"
 if exist "%VENV%" echo  Could not delete the old .venv folder. Delete it by hand and run install.bat again.
 if exist "%VENV%" goto :fail
@@ -133,6 +138,9 @@ if errorlevel 1 echo  The new .venv has no working pip. Is the disk full?
 if errorlevel 1 goto :fail
 :venv_done
 set "VPY=%VENV%\Scripts\python.exe"
+type nul > "%MARKER%"
+if errorlevel 1 echo  Could not write to .venv. Is the disk full?
+if errorlevel 1 goto :fail
 "%VPY%" -m pip install --upgrade pip
 if errorlevel 1 goto :fail
 
@@ -176,6 +184,7 @@ echo.
 echo  Checking the install...
 "%VENV%\Scripts\bdc.exe" --version
 if errorlevel 1 goto :fail
+del "%MARKER%" >nul 2>nul
 if not "%EXTRAS%"=="transcribe,gui,gpu" goto :checked
 echo  Testing GPU transcription ^(downloads the 75 MB "tiny" model once^)...
 "%VPY%" -c "import sys, betterdashcams.transcribe.engine as e; sys.exit(e.gpu_selftest())"

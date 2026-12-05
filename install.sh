@@ -206,7 +206,14 @@ done
 
 # --------------------------------------------------------------- venv + package
 step 2/4 "Python environment (.venv)"
-venv_ok() {  # the venv runs, is new enough, and has a working pip
+# Recovery from failed or interrupted runs: MARKER is created before installing
+# into .venv and removed only after the install checks out. If a run dies for
+# any reason (error, out of disk, Ctrl+C, closed window, power loss), the next
+# run finds the marker and rebuilds .venv from scratch. Downloads are cached,
+# so the rebuild is quick.
+MARKER="$VENV/.install-incomplete"
+venv_ok() {  # the venv runs, is new enough, has a working pip, and the last install finished
+    [ ! -e "$MARKER" ] &&
     [ -x "$VENV/bin/python" ] &&
     "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 &&
     "$VENV/bin/python" -m pip --version >/dev/null 2>&1
@@ -214,12 +221,13 @@ venv_ok() {  # the venv runs, is new enough, and has a working pip
 if venv_ok; then
     say "  Reusing existing .venv"
 else
-    [ -e "$VENV" ] && say "  Existing .venv is broken or incomplete (e.g. an earlier run ran out of space); rebuilding it."
+    [ -e "$VENV" ] && say "  The last install did not finish (or .venv is broken); cleaning it up and starting fresh."
     rm -rf "$VENV" || fail "could not remove the old .venv; delete $VENV by hand and run this again."
     "$PY" -m venv "$VENV" || fail "could not create .venv (out of disk space?)"
     venv_ok || fail "the new .venv has no working pip (out of disk space?)"
 fi
 VPY="$VENV/bin/python"
+: > "$MARKER" || fail "could not write to $VENV (out of disk space?)"
 "$VPY" -m pip install --upgrade pip --quiet || fail "could not update pip"
 
 step 3/4 "Installing bdc"
@@ -310,6 +318,7 @@ fi
 say ""
 say "  Checking the install..."
 "$VENV/bin/bdc" --version || fail "bdc did not start"
+rm -f "$MARKER"
 if [ $GPU = 1 ]; then
     say "  Testing GPU transcription (downloads the 75 MB \"tiny\" model once)..."
     "$VPY" -c "import sys, betterdashcams.transcribe.engine as e; sys.exit(e.gpu_selftest())" || true
