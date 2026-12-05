@@ -242,6 +242,33 @@ Disk: PyTorch 1-4 GB, search model ~1.5 GB, vision model ~4.5 GB (2B), the last
 two downloaded on first use into `~/.cache/huggingface`. Scores and prompt
 templates are first guesses; tune them on real footage.
 
+## Incident report (for insurance)
+
+In the **Trip Viewer**, move to the moment and click **Incident report**. Or:
+
+```sh
+bdc report 2026_1204_125413_034200F --at 42        # clip ID from the library, seconds into it
+bdc report /Volumes/Untitled/DCIM/Movie/RO/2026_1204_125613_034202F.MP4 --at 12
+bdc report --time 2026-12-04T12:55:30 --title "Rear-ended on Main St"
+```
+
+It writes `Reports/Incident_<date>_<time>/` (in the library, else
+`~/dashcam/reports`) holding:
+
+* **the PDF**: local (camera clock) and UTC time, GPS position with map links,
+  speed and heading, top speed, hard braking worked out from GPS speed, a hero
+  still; a route map (OpenStreetMap tiles from the Map page's cache, a few
+  fetched if missing, or a coordinate grid offline) and a speed-over-time graph;
+  six stills from -10 s to +5 s; what was said (from `bdc transcribe`); the
+  original clip names, sizes and SHA-256 hashes (and the import-time BLAKE2b);
+  and every GPS reading in the window;
+* **the clip**: 30 s before to 30 s after, cut from the originals by stream
+  copy (no re-encoding), across clip boundaries;
+* full-size stills, `map.png`, `gps.csv`, and `SHA256SUMS.txt` covering the
+  originals and every file in the folder (`--zip` also packs it).
+
+`--before/--after`, `--stills -5,0,5`, `--paper a4`, `--offline`, `--no-clip`.
+
 ## Driving stats
 
 ```
@@ -275,6 +302,7 @@ betterdashcams/
   highlights/     hard braking, loud moments, keywords -> short clips (`bdc highlights`)
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
   mapview/        trip routes, pins, places and filters for the Map page
+  report/         incident report PDF (`bdc report`): data, static map, layout
   stats/          driving stats per trip/day/week/month (`bdc stats`, Stats page)
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel
