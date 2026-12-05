@@ -28,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     import_cmd.add_parser(sub)
     from .search import command as search_cmd
     search_cmd.add_parser(sub)
+    from . import synthetic
+    synthetic.add_parser(sub)
     g = sub.add_parser("gui", help="open the desktop app (needs: pip install -e '.[gui]')")
     g.set_defaults(func=lambda args: __import__("betterdashcams.gui", fromlist=["main"]).main([]))
     # Other features: add `from .<feature> import command; command.add_parser(sub)` here.
