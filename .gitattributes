@@ -2,3 +2,6 @@
 # raw or from a ZIP. cmd.exe can mis-jump to labels in LF-only batch files.
 *.bat -text
 *.cmd -text
+# Shell scripts must keep LF even on a Windows checkout.
+*.sh text eol=lf
+*.command text eol=lf

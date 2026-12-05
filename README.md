@@ -3,25 +3,36 @@
 All in one toolkit for dashcam footage. First feature: join the camera's
 1-minute loop clips into one video per trip, without re-encoding.
 
-Requires Python 3.10+ and FFmpeg (`brew install ffmpeg` on macOS).
+## Install
 
-### Windows: one double-click install
+Download the repo (Code > Download ZIP, or `git clone`) and unzip it somewhere
+permanent. Then run the installer for your system:
 
-Download the repo (Code > Download ZIP, or `git clone`), unzip it somewhere
-permanent, and double-click **`install.bat`**. It:
+| System | How |
+| --- | --- |
+| **Windows** | Double-click `install.bat` |
+| **macOS** | Double-click `install.command` (the first time: right-click > Open), or run `bash install.sh` in Terminal |
+| **Linux** | Run `bash install.sh` in a terminal |
 
-1. installs Python 3.12 and FFmpeg with `winget` if they are missing,
-2. creates a private environment in `.venv` and installs `bdc` with transcription,
-3. if an NVIDIA card is found, also installs the CUDA 12 / cuDNN 9 libraries
-   (`pip install -e .[transcribe,gpu]`, about 1 GB) and runs a quick GPU test,
-4. adds `bdc` to your PATH and writes `bdc-terminal.bat`, a double-clickable
-   terminal with `bdc` ready.
+`install.sh` checks whether it is on macOS or Linux (and hands over to
+`install.bat` if run from Git Bash on Windows). Every installer:
 
-Then, in a new terminal: `bdc trips E:\` (your SD card's drive letter). Only an
-up-to-date NVIDIA driver is needed for the GPU; no separate CUDA Toolkit. On a
-fast card, `bdc transcribe E:\ -o out --model large-v3 --compute-type float16`
-is both quick and the most accurate. Re-run `install.bat` after updating the
-code; it is safe to run more than once.
+1. installs Python 3.10+ and FFmpeg if they are missing (winget on Windows,
+   Homebrew on macOS, apt / dnf / pacman / zypper on Linux, asking first),
+2. creates a private environment in `.venv` and installs `bdc` with
+   transcription and the desktop app,
+3. with an NVIDIA GPU (Windows and Linux), also installs the CUDA 12 / cuDNN 9
+   libraries (the `[gpu]` extra, about 1 GB) and runs a quick GPU test,
+4. puts `bdc` on your PATH and adds a "Betterdashcams" launcher (desktop and
+   Start menu on Windows, `~/Applications` on macOS, the applications menu on Linux).
+
+Only an up-to-date NVIDIA driver is needed for the GPU, no CUDA Toolkit. On a
+fast card, `bdc transcribe <card> -o out --model large-v3 --compute-type float16`
+is quick and the most accurate. Macs transcribe on the CPU. Re-run the
+installer after updating the code; it is safe to run more than once.
+
+Manual install: Python 3.10+, FFmpeg on PATH, then
+`pip install -e '.[transcribe,gui]'` (add `,gpu` for NVIDIA).
 
 ```sh
 pip install -e .

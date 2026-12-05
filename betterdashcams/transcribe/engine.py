@@ -35,22 +35,44 @@ class Settings:
 
 
 def _add_nvidia_dll_dirs() -> None:
-    """Let CTranslate2 find the CUDA 12 / cuDNN 9 DLLs from the pip `[gpu]` extra.
+    """Let CTranslate2 find the CUDA 12 / cuDNN 9 libraries from the pip `[gpu]` extra.
 
-    On Windows `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` puts the DLLs in
-    site-packages/nvidia/*/bin, which is not on the DLL search path by default.
+    `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` puts them in
+    site-packages/nvidia/*/bin (Windows) or nvidia/*/lib (Linux), which the
+    loader does not search by default. macOS has no CUDA, so it is a no-op there.
     """
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "linux"):
         return
     try:
         import nvidia  # namespace package from the nvidia-* wheels
     except ImportError:
         return
-    dirs = [p / "bin" for root in nvidia.__path__ for p in Path(root).iterdir() if (p / "bin").is_dir()]
-    if dirs:
+    sub = "bin" if sys.platform == "win32" else "lib"
+    dirs = [p / sub for root in nvidia.__path__ for p in Path(root).iterdir() if (p / sub).is_dir()]
+    if not dirs:
+        return
+    if sys.platform == "win32":
         os.environ["PATH"] = os.pathsep.join(map(str, dirs)) + os.pathsep + os.environ.get("PATH", "")
         for d in dirs:
             os.add_dll_directory(str(d))
+        return
+    # Linux: LD_LIBRARY_PATH is only read at process start, so preload the
+    # libraries globally; CTranslate2's later dlopen("libcublas.so.12") then
+    # finds the already-loaded copy. Retry until no progress, since some of
+    # them depend on each other.
+    import ctypes
+
+    pending = sorted(str(f) for d in dirs for f in d.glob("lib*.so*"))
+    while pending:
+        failed = []
+        for f in pending:
+            try:
+                ctypes.CDLL(f, mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                failed.append(f)
+        if len(failed) == len(pending):
+            break
+        pending = failed
 
 
 def load_model(s: Settings):
