@@ -59,6 +59,18 @@ and Windows. It has a page per feature:
   they are already combined; pick some (or all) and combine.
 * **Transcribe**: run Whisper with any model/device, see coverage of the card,
   and search everything that was said.
+* **Trip Viewer**: play a whole trip as one scrubbable video, either the raw
+  1-minute clips straight off the card (played back to back, no combining
+  needed) or a combined `trip_….mp4` (its `.json` sidecar maps it back to the
+  clips). The timeline under the video has a speed curve and a lane per event
+  type: highlight moments, hard brakes (from GPS, found automatically), loud
+  spikes, keywords and every spoken line (from transcripts), locked clips and
+  recording gaps. Click or drag to scrub, wheel to zoom, `[` `]` to jump between
+  events. The side panel shows clock time, clip, speed, GPS position (with map
+  links), heading, distance, a small route map and a table of every event.
+  Loud spikes need audio analysis, so **Find highlights for this trip** runs
+  `bdc highlights` on just that trip in the Jobs panel. Video playback needs Qt
+  Multimedia (`PySide6-Addons`, part of the `gui` extra).
 
 Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
 the window never freezes, jobs queue up and can be cancelled, and each job shows

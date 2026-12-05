@@ -1,0 +1,280 @@
+"""Everything the viewer marks on a trip's timeline, read in one go.
+
+Sources, all optional:
+* GPS embedded in each original clip: speed curve, position, and hard braking
+  (worked out here, the same detector `bdc highlights` uses, so no run needed);
+* transcripts from `bdc transcribe` (``<clip stem>.json``): every spoken line,
+  plus keyword hits;
+* `bdc highlights` output (``highlights.json``): loud spikes (they need the
+  audio decoded, which is slow, so they come only from a highlights run) and
+  each scored moment;
+* the card itself: clips the camera locked (RO folder) and gaps in recording.
+"""
+
+from __future__ import annotations
+
+import bisect
+import json
+import re
+import struct
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from ..highlights import braking, gps, keywords
+from .timeline import Timeline
+
+# Lane order on the timeline (top to bottom) and in the filters.
+LANES = ["search", "moment", "brake", "loud", "words", "speech", "locked", "gap"]
+LANE_LABELS = {"search": "Search hits", "moment": "Highlights", "brake": "Hard brake", "loud": "Loud",
+               "words": "Keywords", "speech": "Speech", "locked": "Locked clip",
+               "gap": "Rec. gap"}
+
+
+@dataclass
+class Marker:
+    t: float  # trip time, seconds
+    lane: str  # one of LANES
+    label: str  # short, for the table and tooltips
+    detail: str = ""
+    end: float | None = None  # spans (speech lines, locked clips) end here
+    score: float = 0.0
+    external: bool = False  # handed over by another page (AppContext.timeline_markers)
+
+    @property
+    def key(self) -> tuple:
+        return (round(self.t, 1), self.lane, self.label)
+
+
+@dataclass
+class Fix:
+    t: float
+    speed_kmh: float | None
+    lat: float
+    lon: float
+    bearing: float | None
+    utc: datetime | None
+
+
+@dataclass
+class TripData:
+    markers: list[Marker] = field(default_factory=list)
+    fixes: list[Fix] = field(default_factory=list)  # sorted by t, valid fixes only
+    speed: list[tuple[float, float]] = field(default_factory=list)  # (t, smoothed km/h)
+    notes: list[str] = field(default_factory=list)  # what was found / missing, for the UI
+    gps_clips: int = 0
+    transcribed_clips: int = 0
+    highlights_file: Path | None = None
+    _ft: list[float] = field(default_factory=list, repr=False)
+
+    def finish(self) -> "TripData":
+        self.markers.sort(key=lambda m: (m.t, LANES.index(m.lane)))
+        self.fixes.sort(key=lambda f: f.t)
+        self._ft = [f.t for f in self.fixes]
+        return self
+
+    def fix_at(self, t: float, tolerance: float = 1.5) -> Fix | None:
+        if not self._ft:
+            return None
+        i = bisect.bisect_right(self._ft, t)
+        best = None
+        for j in (i - 1, i):
+            if 0 <= j < len(self.fixes) and abs(self.fixes[j].t - t) <= tolerance:
+                if best is None or abs(self.fixes[j].t - t) < abs(best.t - t):
+                    best = self.fixes[j]
+        return best
+
+    def speed_at(self, t: float) -> float | None:
+        if not self.speed:
+            return None
+        i = bisect.bisect_right([s[0] for s in self.speed], t) - 1
+        if i >= 0 and t - self.speed[i][0] <= 1.5:
+            return self.speed[i][1]
+        return None
+
+    @property
+    def distance_km(self) -> float:
+        d = 0.0
+        for (t0, v0), (t1, v1) in zip(self.speed, self.speed[1:]):
+            if 0 < t1 - t0 <= 2.0:
+                d += (v0 + v1) / 2 * (t1 - t0) / 3600
+        return d
+
+    def lane_counts(self) -> dict[str, int]:
+        out = {k: 0 for k in LANES}
+        for m in self.markers:
+            out[m.lane] += 1
+        return out
+
+
+def fmt_clock(t: float) -> str:
+    t = int(t)
+    h, r = divmod(t, 3600)
+    m, s = divmod(r, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+def load_trip_data(
+    tl: Timeline,
+    transcripts: str | Path | None = None,
+    highlights: str | Path | None = None,
+    keyword_pattern: re.Pattern | None = None,
+    brake_g: float = 0.35,
+    progress: Callable[[int, int], None] | None = None,
+) -> TripData:
+    """Read GPS, transcripts and highlights for every clip of ``tl``.
+
+    ``highlights`` may be a ``highlights.json`` file or the folder holding it.
+    """
+    data = TripData()
+    pattern = keyword_pattern or keywords.compile_keywords(keywords.DEFAULT_KEYWORDS)
+    tdir = Path(transcripts) if transcripts and Path(transcripts).is_dir() else None
+    gps_stems: set[str] = set()
+    n = len(tl.segments)
+
+    for i, seg in enumerate(tl.segments):
+        if progress:
+            progress(i, n)
+        # ---- structure: locked clips and recording gaps
+        if seg.locked:
+            data.markers.append(Marker(seg.offset, "locked", "locked clip",
+                                       f"{seg.name}: the camera locked this clip "
+                                       "(G-sensor or button)", end=seg.end, score=2))
+        if seg.gap_before is not None and seg.gap_before > 2.0:
+            data.markers.append(Marker(seg.offset, "gap", f"gap {seg.gap_before:.0f} s",
+                                       f"camera recorded nothing for {seg.gap_before:.0f} s "
+                                       f"before {seg.name}"))
+        # ---- GPS
+        track: list[gps.GpsFix] = []
+        if seg.source is not None and seg.source.is_file():
+            try:
+                track = gps.read_track(seg.source)
+            except (OSError, ValueError, struct.error):
+                track = []
+        if any(f.valid for f in track):
+            gps_stems.add(seg.stem)
+            data.gps_clips += 1
+            limit = seg.duration
+            for f in track:
+                if f.valid and f.index <= limit and f.lat is not None and f.lon is not None:
+                    data.fixes.append(Fix(seg.offset + f.index, f.speed_kmh, f.lat, f.lon,
+                                          f.bearing, f.utc))
+            for j, v in enumerate(braking.smooth_speed(track)):
+                if v is not None and j <= limit:
+                    data.speed.append((seg.offset + j, v))
+            for ev in braking.detect_braking(track, brake_g):
+                data.markers.append(Marker(seg.offset + ev.offset, "brake",
+                                           f"brake {ev.extra.get('g', 0):.2f} g", ev.detail,
+                                           score=ev.score))
+        # ---- transcripts
+        if tdir is not None:
+            doc = keywords.load_sidecar(tdir, seg.stem)
+            if doc:
+                data.transcribed_clips += 1
+                for s in doc.get("segments", []):
+                    st, en = float(s.get("start", 0)), float(s.get("end", 0))
+                    if st > seg.duration:
+                        continue
+                    text = str(s.get("text", "")).strip()
+                    data.markers.append(Marker(seg.offset + st, "speech", text, text,
+                                               end=seg.offset + min(en, seg.duration)))
+                for ev in keywords.detect_keywords(doc, pattern):
+                    word = ev.extra.get("keyword", "")
+                    data.markers.append(Marker(seg.offset + ev.offset, "words",
+                                               f"“{word}”", ev.detail, score=1))
+
+    # ---- highlights.json
+    hfile = None
+    if highlights:
+        h = Path(highlights)
+        hfile = h / "highlights.json" if h.is_dir() else h
+        if not hfile.is_file():
+            hfile = None
+    if hfile is not None:
+        data.highlights_file = hfile
+        try:
+            doc = json.loads(hfile.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            data.notes.append(f"could not read {hfile}: {e}")
+            doc = {}
+        for m in doc.get("moments", []):
+            placed = []
+            for ev in m.get("events", []):
+                kind = ev.get("kind")
+                seg = tl.find(ev.get("clip", "")) if ev.get("clip") else None
+                if seg is not None:
+                    t = seg.offset + float(ev.get("offset", 0.0))
+                else:
+                    when = ev.get("time")
+                    t = tl.time_at_wall(datetime.fromisoformat(when)) if when else None
+                    seg = tl.segment_at(t) if t is not None else None
+                if t is None:
+                    continue
+                placed.append(t)
+                stem = seg.stem if seg else ""
+                if kind == "loud":
+                    data.markers.append(Marker(t, "loud", "loud", ev.get("detail", ""),
+                                               score=float(ev.get("score", 1))))
+                elif kind == "keyword" and tdir is None:
+                    word = (ev.get("extra") or {}).get("keyword", "")
+                    data.markers.append(Marker(t, "words", f"“{word}”", ev.get("detail", ""),
+                                               score=1))
+                elif kind == "braking" and stem not in gps_stems:
+                    data.markers.append(Marker(t, "brake", "brake", ev.get("detail", ""),
+                                               score=float(ev.get("score", 1))))
+            if placed:
+                kinds = "+".join(m.get("kinds", []))
+                details = "; ".join(f"{e.get('kind')}: {e.get('detail')}"
+                                    for e in m.get("events", [])[:4])
+                data.markers.append(Marker(min(placed), "moment",
+                                           f"score {m.get('score', 0):g} {kinds}", details,
+                                           end=max(placed), score=float(m.get("score", 0))))
+
+    # ---- notes for the UI
+    if data.gps_clips == 0:
+        data.notes.append("no GPS (no fix, or original clips not reachable)")
+    if tdir is None:
+        data.notes.append("no transcripts folder")
+    elif data.transcribed_clips == 0:
+        data.notes.append("no clip of this trip is transcribed yet")
+    if hfile is None:
+        data.notes.append("no highlights.json: loud spikes need Find highlights")
+    elif not any(m.lane in ("moment", "loud") for m in data.markers):
+        data.notes.append("highlights.json has nothing in this trip (run Find highlights)")
+    if progress:
+        progress(n, n)
+    return data.finish()
+
+
+def external_markers(tl: Timeline, items: list[dict]) -> list[Marker]:
+    """Place markers handed over by other pages (``AppContext.timeline_markers``).
+
+    Placed by source clip + offset when the clip is part of this trip, else by
+    wall-clock ``time``; markers outside the trip are dropped. ``kind`` picks
+    the lane when it names one, otherwise they go in the "search" lane.
+    """
+    out = []
+    for it in items:
+        t = None
+        src = it.get("source")
+        seg = tl.find(str(src)) if src else None
+        if seg is not None:
+            t = seg.offset + float(it.get("offset") or 0.0)
+        elif it.get("time"):
+            try:
+                t = tl.time_at_wall(datetime.fromisoformat(str(it["time"])))
+            except ValueError:
+                t = None
+        if t is None:
+            continue
+        kind = it.get("kind")
+        lane = kind if kind in LANES and kind != "gap" else "search"
+        dur = float(it.get("duration") or 0.0)
+        out.append(Marker(t, lane, str(it.get("label") or kind or "marker"),
+                          str(it.get("note") or ""), end=t + dur if dur > 0 else None,
+                          score=float(it.get("score") or 0.0), external=True))
+    return out
+
+
+__all__ = ["external_markers", "LANES", "LANE_LABELS", "Fix", "Marker", "TripData", "load_trip_data", "fmt_clock"]

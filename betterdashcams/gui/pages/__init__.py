@@ -7,10 +7,11 @@ To add a feature: write ``pages/<feature>.py`` with a ``Page`` subclass (see
 from .card import CardPage
 from .combine import CombinePage
 from .transcribe import TranscribePage
+from .viewer import ViewerPage
 
 PAGES = [
     CardPage,
     CombinePage,
     TranscribePage,
-    # HighlightsPage,  <- next feature goes here
+    ViewerPage,
 ]

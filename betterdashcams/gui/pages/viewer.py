@@ -1,0 +1,601 @@
+"""Trip viewer: play a whole trip as one scrubbable video with its events marked.
+
+Works on either the raw 1-minute clips of a trip from the card (played back to
+back as one timeline) or a combined trip video from Trips & Combine (its
+``.json`` sidecar says which clip each stretch came from, so events and GPS
+still line up).
+"""
+
+from __future__ import annotations
+
+import bisect
+from datetime import timedelta
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
+    QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget,
+)
+
+from ...clips import filter_clips
+from ...combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
+from ...viewer.markers import (
+    LANE_LABELS, LANES, Marker, TripData, external_markers, fmt_clock, load_trip_data,
+)
+from ...viewer.timeline import Timeline, from_clips, from_combined
+from ..context import CardScan
+from ..tasks import run_bg
+from ..widgets import DataTable, PathPicker, StatGrid
+from .base import Page
+
+try:  # QtMultimedia ships in PySide6-Addons
+    from ..player import TripPlayer
+    MULTIMEDIA_ERROR = ""
+except ImportError as e:  # pragma: no cover - depends on the install
+    TripPlayer = None
+    MULTIMEDIA_ERROR = str(e)
+
+from ..route_map import RouteMap
+from ..timeline_bar import LANE_COLORS, TimelineBar
+
+PREROLL = 3.0  # jumping to an event starts this many seconds before it (a guess)
+RATES = ["0.25", "0.5", "1", "1.5", "2", "4", "8"]
+COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+
+
+class ViewerPage(Page):
+    title = "Trip Viewer"
+    description = ("Scrub a whole trip as one video, from the raw clips or a combined video. "
+                   "The timeline marks hard brakes, loud moments, keywords, speech, locked "
+                   "clips and recording gaps; click anywhere to jump.")
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(ctx, parent)
+        self.tl: Timeline | None = None
+        self.data = TripData()
+        self.trips: list[tuple[Trip, str]] = []
+        self.visible: list[Marker] = []
+        self._speech: list[Marker] = []
+        self._speech_t: list[float] = []
+        self._gen = 0
+        s = ctx.settings
+
+        # ---------------------------------------------------------- source
+        self.trip_box = QComboBox()
+        self.trip_box.setMinimumWidth(360)
+        self.trip_box.setToolTip("Trips found on the card (gap setting from Trips & Combine), "
+                                 "newest first")
+        self.trip_box.activated.connect(self._trip_chosen)
+        open_btn = QPushButton("Open combined video…")
+        open_btn.setToolTip("A trip_….mp4 written by Trips & Combine (its .json sidecar is used "
+                            "for clip times, GPS and transcripts)")
+        open_btn.clicked.connect(self._open_combined)
+        self.reload_btn = QPushButton("Reload events")
+        self.reload_btn.clicked.connect(self._load_data)
+        self.find_btn = QPushButton("Find highlights for this trip")
+        self.find_btn.setToolTip("Runs `bdc highlights` on just this trip's clips (no video "
+                                 "cutting). Needed for loud spikes; takes 1-2 s per clip.")
+        self.find_btn.clicked.connect(self._find_highlights)
+        self.source_label = QLabel()
+        self.source_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        src = QHBoxLayout()
+        src.addWidget(QLabel("Trip"))
+        src.addWidget(self.trip_box, 1)
+        src.addWidget(open_btn)
+        src.addWidget(self.reload_btn)
+        src.addWidget(self.find_btn)
+
+        self.transcripts = PathPicker("transcribe/out", "Transcripts folder (from Transcribe)",
+                                      default=str(Path.home() / "dashcam" / "transcripts"))
+        self.highlights = PathPicker("highlights/out", "Highlights folder",
+                                     default=str(Path.home() / "dashcam" / "highlights"))
+        self.transcripts.changed.connect(lambda _: self._load_data())
+        self.highlights.changed.connect(lambda _: self._load_data())
+        paths = QHBoxLayout()
+        paths.addWidget(QLabel("Transcripts"))
+        paths.addWidget(self.transcripts, 1)
+        paths.addWidget(QLabel("Highlights"))
+        paths.addWidget(self.highlights, 1)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow(src)
+        form.addRow(paths)
+        form.addRow(self.source_label)
+        self.layout_.addLayout(form)
+
+        # ---------------------------------------------------------- video
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(3)
+        if TripPlayer is not None:
+            self.player = TripPlayer(self)
+            self.player.position.connect(self._on_position)
+            self.player.playing_changed.connect(self._on_playing)
+            self.player.error.connect(lambda m: self.ctx.status.emit(m))
+            ll.addWidget(self.player.view, 1)
+        else:
+            self.player = None
+            msg = QLabel("Video playback needs Qt Multimedia (PySide6-Addons), which isn't "
+                         "installed:<br><code>pip install PySide6-Addons</code> or re-run the "
+                         f"installer.<br><span style='color:gray'>{MULTIMEDIA_ERROR}</span>")
+            msg.setAlignment(Qt.AlignCenter)
+            msg.setWordWrap(True)
+            ll.addWidget(msg, 1)
+        self.now_text = QLabel(" ")
+        self.now_text.setWordWrap(True)
+        self.now_text.setMinimumHeight(34)
+        self.now_text.setStyleSheet(f"color: {LANE_COLORS['speech']}; font-size: 12pt;")
+        ll.addWidget(self.now_text)
+
+        # transport
+        self.play_btn = QPushButton("▶ Play")
+        self.play_btn.setMinimumWidth(80)
+        self.play_btn.clicked.connect(self._toggle)
+        buttons = [("⏮ Event", "Previous event ([)", lambda: self._jump_event(-1)),
+                   ("−10 s", "Back 10 s (J)", lambda: self._nudge(-10)),
+                   (None, None, None),
+                   ("+10 s", "Forward 10 s (L)", lambda: self._nudge(10)),
+                   ("Event ⏭", "Next event (])", lambda: self._jump_event(1)),
+                   ("◀ Clip", "Start of this / previous clip", lambda: self._jump_clip(-1)),
+                   ("Clip ▶", "Start of next clip", lambda: self._jump_clip(1))]
+        tr = QHBoxLayout()
+        for text, tip, fn in buttons:
+            if text is None:
+                tr.addWidget(self.play_btn)
+                continue
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            tr.addWidget(b)
+        self.rate = QComboBox()
+        self.rate.addItems([f"{r}×" for r in RATES])
+        self.rate.setCurrentText("1×")
+        self.rate.currentTextChanged.connect(
+            lambda t: self.player and self.player.set_rate(float(t.rstrip("×"))))
+        self.mute = QCheckBox("Mute")
+        self.mute.setChecked(s.value("viewer/mute", "false") == "true")
+        self.volume = QSlider(Qt.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setValue(int(s.value("viewer/volume", 80)))
+        self.volume.setMaximumWidth(90)
+        self.mute.toggled.connect(self._apply_volume)
+        self.volume.valueChanged.connect(self._apply_volume)
+        self.time_label = QLabel("0:00 / 0:00")
+        self.time_label.setStyleSheet("font-family: monospace;")
+        tr.addWidget(QLabel("Speed"))
+        tr.addWidget(self.rate)
+        tr.addWidget(self.mute)
+        tr.addWidget(self.volume)
+        tr.addStretch(1)
+        tr.addWidget(self.time_label)
+        ll.addLayout(tr)
+
+        # ---------------------------------------------------------- right side
+        self.info = StatGrid(columns=2)
+        self.map_link = QLabel()
+        self.map_link.setOpenExternalLinks(True)
+        self.route = RouteMap()
+        self.route.setMaximumHeight(220)
+        self.route.seek.connect(self._seek)
+        info_box = QWidget()
+        il = QVBoxLayout(info_box)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.addWidget(self.info)
+        il.addWidget(self.map_link)
+        il.addWidget(self.route, 1)
+
+        self.table = DataTable(["Time", "Clock", "Type", "What", "Detail", "Clip"])
+        self.table.setToolTip("Double-click to jump there")
+        self.table.doubleClicked.connect(
+            lambda idx: (m := self.table.payload(idx.row())) and self._seek(m.t - PREROLL))
+        self.table_label = QLabel()
+        tbl = QWidget()
+        tl_ = QVBoxLayout(tbl)
+        tl_.setContentsMargins(0, 0, 0, 0)
+        tl_.addWidget(self.table_label)
+        tl_.addWidget(self.table, 1)
+
+        right = QSplitter(Qt.Vertical)
+        right.addWidget(info_box)
+        right.addWidget(tbl)
+        right.setSizes([260, 400])
+
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([700, 430])
+        self.layout_.addWidget(split, 1)
+
+        # ---------------------------------------------------------- timeline
+        hidden = str(s.value("viewer/hidden_lanes", "")).split(",")
+        self.lane_boxes: dict[str, QCheckBox] = {}
+        frow = QHBoxLayout()
+        frow.addWidget(QLabel("Show"))
+        for lane in LANES:
+            cb = QCheckBox(LANE_LABELS[lane])
+            cb.setStyleSheet(f"QCheckBox {{ color: {LANE_COLORS[lane]}; }}")
+            cb.setChecked(lane not in hidden)
+            cb.toggled.connect(self._lanes_changed)
+            self.lane_boxes[lane] = cb
+            frow.addWidget(cb)
+        frow.addStretch(1)
+        for text, tip, fn in (("−", "Zoom out (-)", lambda: self.bar.zoom(1.5)),
+                              ("+", "Zoom in (+)", lambda: self.bar.zoom(1 / 1.5)),
+                              ("Fit", "Whole trip (F)", lambda: self.bar.zoom_fit())):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.setMaximumWidth(40)
+            b.clicked.connect(fn)
+            frow.addWidget(b)
+        hint = QLabel("wheel = zoom, Shift+wheel = pan · Space play · ←/→ 5 s · J/L 10 s · [ ] events")
+        hint.setStyleSheet("color: gray;")
+        frow.addWidget(hint)
+        self.layout_.addLayout(frow)
+        self.bar = TimelineBar()
+        self.bar.seek.connect(self._seek)
+        self.layout_.addWidget(self.bar)
+
+        for keys, fn in (("Space", self._toggle), ("K", self._toggle),
+                         ("Left", lambda: self._nudge(-5)), ("Right", lambda: self._nudge(5)),
+                         ("Shift+Left", lambda: self._nudge(-1)),
+                         ("Shift+Right", lambda: self._nudge(1)),
+                         ("J", lambda: self._nudge(-10)), ("L", lambda: self._nudge(10)),
+                         ("[", lambda: self._jump_event(-1)), ("]", lambda: self._jump_event(1)),
+                         ("+", lambda: self.bar.zoom(1 / 1.5)), ("=", lambda: self.bar.zoom(1 / 1.5)),
+                         ("-", lambda: self.bar.zoom(1.5)), ("F", self.bar.zoom_fit)):
+            sc = QShortcut(QKeySequence(keys), self)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(fn)
+
+        ctx.timeline_markers_added.connect(lambda _m: self._merge_external())
+
+        self._apply_volume()
+        self._lanes_changed()
+        self._show_info(0.0)
+        self._update_buttons()
+
+    # ------------------------------------------------------------ sources
+    def on_card_scanned(self, scan: CardScan) -> None:
+        gap = float(self.ctx.settings.value("combine/gap", DEFAULT_GAP_SECONDS))
+        clips = filter_clips(scan.videos, kinds=("drive", "parking"))
+        trips = group_trips(clips, gap=gap)
+        current = self.trip_box.currentData()
+        self.trips = []
+        self.trip_box.clear()
+        self.trip_box.addItem("— pick a trip from the card —", None)
+        for t in reversed(trips):
+            for cam in t.cameras:
+                cl = t.clips_for(cam)
+                mins = (t.end - t.start).total_seconds() / 60
+                locked = sum(c.locked for c in cl)
+                label = (f"#{t.index}  {t.start:%a %Y-%m-%d %H:%M}  {mins:.0f} min  "
+                         f"{len(cl)} clips  [{cam}] {t.kind}" + (f"  {locked} locked" if locked else ""))
+                key = (t.label, cam)
+                self.trips.append((t, cam))
+                self.trip_box.addItem(label, key)
+        if current:
+            i = self.trip_box.findData(current)
+            if i >= 0:
+                self.trip_box.setCurrentIndex(i)
+
+    def on_card_changed(self, path: str) -> None:
+        self.trip_box.clear()
+
+    def _trip_chosen(self, _i: int = 0) -> None:
+        key = self.trip_box.currentData()
+        if not key:
+            return
+        trip, cam = next(((t, c) for t, c in self.trips if (t.label, c) == key), (None, None))
+        if trip is None:
+            return
+        clips = trip.clips_for(cam)
+        title = f"Trip #{trip.index} {trip.start:%Y-%m-%d %H:%M} [{cam}]"
+        self._loading(f"Reading {len(clips)} clips…")
+        gen = self._next_gen()
+        run_bg(lambda: from_clips(clips, title),
+               lambda tl: gen == self._gen and self.set_timeline(tl),
+               lambda err: self._failed(gen, err))
+
+    def _open_combined(self) -> None:
+        start = str(self.ctx.settings.value("combine/output", "") or Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "Open combined trip video", start,
+                                              "Videos (*.mp4 *.MP4 *.mov);;All files (*)")
+        if path:
+            self.open_combined(path)
+
+    def open_combined(self, path: str | Path) -> None:
+        self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
+        self._loading(f"Opening {Path(path).name}…")
+        gen = self._next_gen()
+        run_bg(lambda: from_combined(path),
+               lambda tl: gen == self._gen and self.set_timeline(tl),
+               lambda err: self._failed(gen, err))
+
+    def set_timeline(self, tl: Timeline) -> None:
+        self.tl = tl
+        self.data = TripData()
+        self.bar.set_timeline(tl)
+        self.bar.set_data(self.data)
+        self.route.set_data(self.data)
+        if self.player:
+            self.player.set_timeline(tl)
+        self._refresh_table()
+        self._show_source()
+        self._update_buttons()
+        self._on_position(0.0)
+        self._load_data()
+
+    def _next_gen(self) -> int:
+        self._gen += 1
+        return self._gen
+
+    def _loading(self, msg: str) -> None:
+        self.source_label.setText(f"<i>{msg}</i>")
+
+    def _failed(self, gen: int, err: str) -> None:
+        if gen == self._gen:
+            self.source_label.setText(f"<span style='color:#c33'>{err.splitlines()[0]}</span>")
+
+    def _show_source(self, extra: str = "") -> None:
+        tl = self.tl
+        if not tl:
+            self.source_label.setText("")
+            return
+        what = (f"Combined video <b>{tl.combined.name}</b>"
+                + (" (with clip sidecar)" if len(tl.segments) > 1 or tl.segments[0].source else
+                   " (no .json sidecar: no clip times, GPS or transcripts)")
+                if tl.combined else f"<b>{tl.title}</b>, raw clips played back to back")
+        locked = sum(s.locked for s in tl.segments)
+        gaps = sum(1 for s in tl.segments if (s.gap_before or 0) > 2)
+        bits = [what, f"{len(tl.segments)} clips", f"{fmt_clock(tl.duration)} of video"]
+        if tl.start:
+            end = tl.wall_at(tl.duration)
+            bits.append(f"{tl.start:%Y-%m-%d %H:%M:%S} → {end:%H:%M:%S}" if end else "")
+        if locked:
+            bits.append(f"{locked} locked")
+        if gaps:
+            bits.append(f"{gaps} recording gaps")
+        if extra:
+            bits.append(extra)
+        self.source_label.setText(" · ".join(b for b in bits if b))
+
+    # --------------------------------------------------------------- events
+    def _highlights_file(self) -> Path | None:
+        h = self.highlights.path()
+        if not h or not self.tl:
+            return None
+        trip_file = self._trip_highlights_dir() / "highlights.json"
+        if trip_file.is_file():
+            return trip_file
+        general = Path(h) / "highlights.json"
+        return general if general.is_file() else None
+
+    def _trip_highlights_dir(self) -> Path:
+        label = f"{self.tl.start:%Y-%m-%d_%H%M%S}" if self.tl and self.tl.start else "unknown"
+        cam = (self.tl.camera or "") if self.tl else ""
+        return Path(self.highlights.path()) / "trips" / f"{label}{'_' + cam if cam else ''}"
+
+    def _load_data(self) -> None:
+        tl = self.tl
+        if not tl:
+            return
+        tdir = self.transcripts.path() or None
+        hfile = self._highlights_file()
+        gen = self._gen
+        self._show_source("<i>reading GPS, transcripts, highlights…</i>")
+
+        def done(data: TripData):
+            if gen != self._gen or tl is not self.tl:
+                return
+            self.data = data
+            self._merge_external(refresh=False)
+            self._speech = [m for m in data.markers if m.lane == "speech"]
+            self._speech_t = [m.t for m in self._speech]
+            self.bar.set_data(data)
+            self.route.set_data(data)
+            self._refresh_table()
+            notes = "; ".join(data.notes)
+            src = f"events from {data.highlights_file}" if data.highlights_file else ""
+            self._show_source(" · ".join(x for x in (src, f"<span style='color:gray'>{notes}"
+                                                     "</span>" if notes else "") if x))
+            self._on_position(self.player.current_time() if self.player else self.bar.t)
+
+        run_bg(lambda: load_trip_data(tl, tdir, hfile), done, lambda err: self._failed(gen, err))
+
+    def _merge_external(self, refresh: bool = True) -> None:
+        """Swap in the markers other pages added (search hits etc.)."""
+        if not self.tl:
+            return
+        own = [m for m in self.data.markers if not m.external]
+        self.data.markers = own + external_markers(self.tl, self.ctx.timeline_markers)
+        self.data.finish()
+        if refresh:
+            self.bar.set_data(self.data)
+            self.route.set_data(self.data)
+            self._refresh_table()
+            self._show_info(self._now())
+
+    def _find_highlights(self) -> None:
+        tl = self.tl
+        if not tl or not tl.start:
+            return
+        if not self.ctx.card:
+            QMessageBox.warning(self, "No card", "Pick the card folder at the top first: "
+                                "highlights are found in the original clips.")
+            return
+        if not self.highlights.path():
+            QMessageBox.warning(self, "No highlights folder", "Pick a highlights folder first.")
+            return
+        out = self._trip_highlights_dir()
+        last = tl.segments[-1].start or tl.start
+        args = ["highlights", self.ctx.card, "-o", str(out), "--no-cut", "--min-score", "0",
+                "--kind", tl.kind if tl.kind in ("drive", "parking") else "all",
+                "--since", tl.start.isoformat(timespec="seconds"),
+                "--until", (last + timedelta(seconds=1)).isoformat(timespec="seconds")]
+        if self.transcripts.path() and Path(self.transcripts.path()).is_dir():
+            args += ["--transcripts", self.transcripts.path()]
+        tl_ref = tl
+        self.ctx.jobs.submit(f"Highlights {tl.start:%Y-%m-%d %H:%M}", args,
+                             on_finish=lambda job: tl_ref is self.tl and self._load_data())
+
+    def _lanes_changed(self, *_):
+        lanes = [l for l, cb in self.lane_boxes.items() if cb.isChecked()]
+        self.ctx.settings.setValue("viewer/hidden_lanes",
+                                   ",".join(l for l in LANES if l not in lanes))
+        self.bar.set_lanes(lanes)
+        self.route.set_lanes(lanes)
+        self._refresh_table()
+
+    def _refresh_table(self) -> None:
+        lanes = set(self.bar.lanes)
+        self.visible = [m for m in self.data.markers if m.lane in lanes]
+        rows = []
+        for m in self.visible:
+            wall = self.tl.wall_at(m.t) if self.tl else None
+            seg = self.tl.segment_at(m.t) if self.tl else None
+            rows.append([(fmt_clock(m.t), m.t), (f"{wall:%H:%M:%S}" if wall else "", m.t),
+                         LANE_LABELS[m.lane], m.label,
+                         m.detail if m.detail != m.label else "",
+                         seg.name if seg else ""])
+        self.table.set_rows(rows, self.visible)
+        counts = self.data.lane_counts()
+        for lane, cb in self.lane_boxes.items():
+            cb.setText(f"{LANE_LABELS[lane]} ({counts[lane]})")
+        self.table_label.setText(f"{len(self.visible)} events shown of {len(self.data.markers)}"
+                                 " · double-click to jump")
+
+    # ------------------------------------------------------------ transport
+    def _seek(self, t: float) -> None:
+        if not self.tl:
+            return
+        t = min(max(t, 0.0), self.tl.duration)
+        if self.player:
+            self.player.seek(t)
+        else:
+            self._on_position(t)
+
+    def _now(self) -> float:
+        return self.player.current_time() if self.player else self.bar.t
+
+    def _nudge(self, dt: float) -> None:
+        self._seek(self._now() + dt)
+
+    def _toggle(self) -> None:
+        if self.player and self.tl:
+            self.player.toggle()
+
+    def _jump_event(self, direction: int) -> None:
+        now = self._now()
+        pts = [m.t for m in self.visible if m.lane != "speech"] or [m.t for m in self.visible]
+        if direction > 0:
+            nxt = [t for t in pts if t - PREROLL > now + 0.5]
+            if nxt:
+                self._seek(min(nxt) - PREROLL)
+        else:
+            prv = [t for t in pts if t - PREROLL < now - 1.0]
+            if prv:
+                self._seek(max(prv) - PREROLL)
+
+    def _jump_clip(self, direction: int) -> None:
+        if not self.tl:
+            return
+        now = self._now()
+        i = self.tl.index_at(now)
+        if direction < 0:
+            seg = self.tl.segments[i]
+            target = seg.offset if now - seg.offset > 2 or i == 0 else self.tl.segments[i - 1].offset
+        else:
+            target = self.tl.segments[min(i + 1, len(self.tl.segments) - 1)].offset
+        self._seek(target)
+
+    def _apply_volume(self, *_):
+        self.ctx.settings.setValue("viewer/mute", "true" if self.mute.isChecked() else "false")
+        self.ctx.settings.setValue("viewer/volume", self.volume.value())
+        if self.player:
+            self.player.set_volume(self.volume.value() / 100, self.mute.isChecked())
+
+    def _on_playing(self, playing: bool) -> None:
+        self.play_btn.setText("⏸ Pause" if playing else "▶ Play")
+
+    def _update_buttons(self) -> None:
+        has = self.tl is not None
+        self.find_btn.setEnabled(has and bool(self.tl and self.tl.start))
+        self.reload_btn.setEnabled(has)
+        self.play_btn.setEnabled(has and self.player is not None)
+
+    def _on_position(self, t: float) -> None:
+        self.bar.set_position(t)
+        self.route.set_position(t)
+        self._show_info(t)
+
+    def _show_info(self, t: float) -> None:
+        tl = self.tl
+        if not tl or not tl.segments:
+            self.info.set_items([("Trip", "none loaded"), ("", "")])
+            self.time_label.setText("0:00 / 0:00")
+            self.map_link.setText("")
+            return
+        seg, into = tl.locate(t)
+        i = tl.index_at(t)
+        wall = tl.wall_at(t)
+        self.time_label.setText(f"{fmt_clock(t)} / {fmt_clock(tl.duration)}")
+        fix = self.data.fix_at(t)
+        speed = self.data.speed_at(t)
+        nxt = next((m for m in self.visible if m.t > t + 0.5 and m.lane != "speech"), None)
+        driven = sum((v0 + v1) / 2 * (t1 - t0) / 3600
+                     for (t0, v0), (t1, v1) in zip(self.data.speed, self.data.speed[1:])
+                     if t1 <= t and 0 < t1 - t0 <= 2.0) if self.data.speed else 0.0
+        vmax = max((v for _, v in self.data.speed), default=None)
+        items = [
+            ("Clock", f"{wall:%a %Y-%m-%d %H:%M:%S}" if wall else "unknown"),
+            ("Trip time", f"{fmt_clock(t)} / {fmt_clock(tl.duration)}"),
+            ("Clip", f"{i + 1}/{len(tl.segments)} {seg.name} @ {fmt_clock(into)}"
+                     + ("  LOCKED" if seg.locked else "")),
+            ("Speed", f"{speed:.0f} km/h ({speed / 1.609:.0f} mph)" if speed is not None else "—"),
+            ("Position", f"{fix.lat:.5f}, {fix.lon:.5f}" if fix else "no fix"),
+            ("Heading", f"{fix.bearing:.0f}° {COMPASS[int((fix.bearing % 360) / 45 + 0.5) % 8]}"
+                        if fix and fix.bearing is not None else "—"),
+            ("Distance", f"{driven:.1f} / {self.data.distance_km:.1f} km" if self.data.speed else "—"),
+            ("Top speed", f"{vmax:.0f} km/h" if vmax is not None else "—"),
+            ("Next event", f"{LANE_LABELS[nxt.lane]} in {fmt_clock(nxt.t - t)}: {nxt.label[:40]}"
+                           if nxt else "—"),
+            ("GPS clips", f"{self.data.gps_clips}/{len(tl.segments)}"
+                          + (f" · transcribed {self.data.transcribed_clips}"
+                             if self.data.transcribed_clips else "")),
+        ]
+        self.info.set_items(items)
+        if fix:
+            url = f"https://www.openstreetmap.org/?mlat={fix.lat:.6f}&mlon={fix.lon:.6f}#map=17/{fix.lat:.6f}/{fix.lon:.6f}"
+            gurl = f"https://www.google.com/maps?q={fix.lat:.6f},{fix.lon:.6f}"
+            self.map_link.setText(f"Open this spot in <a href='{url}'>OpenStreetMap</a> · "
+                                  f"<a href='{gurl}'>Google Maps</a>")
+        else:
+            self.map_link.setText("<span style='color:gray'>no GPS fix at this moment</span>")
+        # Current spoken line (speech spans are sorted by start).
+        line = ""
+        j = bisect.bisect_right(self._speech_t, t) - 1
+        while j >= 0 and j >= bisect.bisect_right(self._speech_t, t) - 4:
+            m = self._speech[j]
+            if m.end is not None and m.t <= t <= m.end + 0.5:
+                line = m.label
+                break
+            j -= 1
+        self.now_text.setText(f"“{line}”" if line else " ")
+
+    def on_shown(self) -> None:
+        if self.ctx.scan and self.trip_box.count() == 0:
+            self.on_card_scanned(self.ctx.scan)
+
+    def hideEvent(self, ev) -> None:
+        # Switching pages pauses playback (minimizing the window doesn't).
+        if not ev.spontaneous() and self.player and self.player.playing:
+            self.player.pause()
+        super().hideEvent(ev)
+
+
+__all__ = ["ViewerPage"]
