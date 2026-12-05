@@ -75,6 +75,32 @@ The card is only read. `bdc combine` refuses to write inside it.
 Note: the camera's per-second GPS data lives inside each source clip and is not
 carried into the joined file. Use the sidecar offsets to map back to it.
 
+## Highlights
+
+```sh
+bdc highlights /Volumes/Untitled --date 2026-12-04 -o highlights        # one day
+bdc highlights /Volumes/Untitled --top 20 --no-cut                       # just list the best 20
+bdc highlights /Volumes/Untitled --transcripts transcripts --keywords "watch out,whoa,holy"
+```
+
+Finds moments worth a look and cuts a 20 second clip around each one (10 s
+before, 10 s after; stream copy, so it is fast and lossless). Signals:
+
+* **Hard braking** from the GPS speed the camera embeds in every clip (one fix a
+  second, `highlights/gps.py`). Default 0.35 g over 2 s. Single-second GPS
+  dropouts to 0 km/h are filtered out.
+* **Loud spikes** (honks, shouts, bangs): 15 dB above the clip's own road noise
+  and at least -18 dBFS.
+* **Keywords** in `bdc transcribe` output (`./transcripts` is used if present).
+* **Locked clips**: this camera saves no raw G-sensor data, but it moves clips it
+  locked (G-sensor bump or the lock button) to `RO/`. Those score extra.
+
+Each moment gets a score (braking 3, keyword 2, locked 2, loud 1 to 2.5, summed
+when several happen together); `--min-score` (default 2) and `--top` choose
+which get cut. Everything found is in `highlights.json`. GPS and loudness are
+cached in `<out>/.cache`, so re-running with other thresholds is instant. All
+thresholds are first guesses from one day of footage; see `bdc highlights -h`.
+
 ## Layout
 
 ```
@@ -84,6 +110,7 @@ betterdashcams/
   cli.py          `bdc` entry point; each feature registers its subcommands
   combine/        trips + lossless join (`bdc trips`, `bdc combine`)
   transcribe/     offline speech-to-text (`bdc transcribe`, `bdc transcribe-search`)
+  highlights/     hard braking, loud moments, keywords -> short clips (`bdc highlights`)
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel
     jobs.py       runs `bdc` subcommands in the background

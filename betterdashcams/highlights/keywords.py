@@ -1,0 +1,54 @@
+"""Moments where someone in the car says something worth a look.
+
+Reads the per-clip JSON sidecars written by ``bdc transcribe``
+(Whisper-shaped: {"segments": [{"start", "end", "text", "words": [...]}]}).
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from .events import Event
+
+# A first guess; pass --keywords to replace it.
+DEFAULT_KEYWORDS = [
+    "watch out", "look out", "oh my god", "oh my gosh", "holy", "what the",
+    "jesus", "whoa", "woah", "wow", "crash", "accident", "almost hit", "close call",
+    "idiot", "dude", "are you kidding", "did you see", "look at that", "brake",
+    "damn", "shit", "fuck", "police", "cop",
+]
+
+
+def compile_keywords(words: list[str]) -> re.Pattern:
+    parts = sorted({w.strip().lower() for w in words if w.strip()}, key=len, reverse=True)
+    return re.compile(r"\b(" + "|".join(re.escape(p) for p in parts) + r")\w*", re.I)
+
+
+def load_sidecar(transcripts_dir: str | Path, stem: str) -> dict | None:
+    p = Path(transcripts_dir) / f"{stem}.json"
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def detect_keywords(doc: dict | None, pattern: re.Pattern) -> list[Event]:
+    if not doc:
+        return []
+    events = []
+    for seg in doc.get("segments", []):
+        text = seg.get("text", "")
+        for m in pattern.finditer(text):
+            at = float(seg.get("start", 0.0))
+            # Use word timing when the transcript has it.
+            key = m.group(1).split()[0].lower()
+            for w in seg.get("words") or []:
+                if key in w.get("word", "").lower():
+                    at = float(w.get("start", at))
+                    break
+            events.append(Event("keyword", round(at, 2), 1.0,
+                                f'"{text.strip()}"', {"keyword": m.group(1).lower()}))
+    return events
