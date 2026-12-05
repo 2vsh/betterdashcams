@@ -396,12 +396,13 @@ def build_incident(m: Moment, before: float = 30.0, after: float = 30.0,
         from ..highlights.braking import detect_braking
         from ..highlights.gps import GpsFix
         if inc.samples:
-            first = round(inc.samples[0].rel)
-            by_s = {round(s.rel): s for s in inc.samples}
+            # one slot per second counted from the first reading (rel can be x.5)
+            first = inc.samples[0].rel
+            by_s = {int(round(s.rel - first)): s for s in inc.samples}
             track = []
-            for k in range(first, round(inc.samples[-1].rel) + 1):
+            for k in range(max(by_s) + 1):
                 s = by_s.get(k)
-                track.append(GpsFix(k - first, None, s is not None, s and s.lat, s and s.lon,
+                track.append(GpsFix(k, None, s is not None, s and s.lat, s and s.lon,
                                     s.speed_kmh if s else None, s and s.bearing))
             for e in detect_braking(track):
                 inc.braking.append({"rel": first + e.offset, **e.extra, "detail": e.detail})

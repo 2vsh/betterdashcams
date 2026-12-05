@@ -211,3 +211,24 @@ def test_pdf_formatting_helpers():
     assert fmt_rel(-2) == "-2 s" and fmt_rel(0.5) == "+0.5 s"
     assert compass(0) == "N" and compass(95) == "E" and compass(350) == "N"
     assert dms(41.5056, "N", "S") == "41°30'20.2\"N"
+
+
+@needs_ffmpeg
+def test_report_on_synthetic_card_reads_gps_from_the_clips(tmp_path, monkeypatch, capsys):
+    """The generated card has real embedded Novatek GPS and a hard brake in the
+    locked clip 101 at 8-11 s; no library, so everything is read from the MP4s."""
+    from betterdashcams import synthetic
+    monkeypatch.setenv("BDC_LIBRARY", "")
+    card = synthetic.default_card(tmp_path / "card")
+    clip = card.path(card.clip(101))
+    m = inc_mod.find_moment(str(clip), 9.5)
+    inc = inc_mod.build_incident(m, before=15, after=10)
+    assert m.clip.locked and [s.name for s in inc.sources][1] == clip.name
+    assert inc.utc_offset_hours == card.utc_offset.total_seconds() / 3600
+    assert inc.position() is not None and inc.sample_at(-5).speed_kmh == pytest.approx(60, abs=1)
+    assert any(-3 <= b["rel"] <= 2 for b in inc.braking)
+    rc = main(["report", str(clip), "--at", "9.5", "--out", str(tmp_path / "out"), "--offline",
+               "--before", "15", "--after", "10"])
+    assert rc == 0, capsys.readouterr().err
+    folder = next((tmp_path / "out").iterdir())
+    assert (folder / "map.png").is_file() and (folder / f"{folder.name}.pdf").is_file()

@@ -276,3 +276,13 @@ betterdashcams/
 ```sh
 pip install -e '.[dev]' && pytest
 ```
+
+Most feature tests run end to end on a generated card
+(`tests/test_synthetic_card.py`): real MP4 clips with embedded GPS (one hard
+brake), a locked clip, a horn, a muted mic, a parking clip and a photo, made by
+`betterdashcams/synthetic.py` in a few seconds. New features should add a test
+there. To try the app without the camera:
+
+```sh
+bdc demo-card ~/demo-card   # then open ~/demo-card in the app, or run any bdc command on it
+```
