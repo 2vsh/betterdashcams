@@ -21,7 +21,9 @@ from PySide6.QtWidgets import (
 
 from ...clips import filter_clips
 from ...combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
-from ...viewer.markers import LANE_LABELS, LANES, Marker, TripData, fmt_clock, load_trip_data
+from ...viewer.markers import (
+    LANE_LABELS, LANES, Marker, TripData, external_markers, fmt_clock, load_trip_data,
+)
 from ...viewer.timeline import Timeline, from_clips, from_combined
 from ..context import CardScan
 from ..tasks import run_bg
@@ -210,14 +212,14 @@ class ViewerPage(Page):
         self.layout_.addWidget(split, 1)
 
         # ---------------------------------------------------------- timeline
-        lanes_on = str(s.value("viewer/lanes", ",".join(LANES))).split(",")
+        hidden = str(s.value("viewer/hidden_lanes", "")).split(",")
         self.lane_boxes: dict[str, QCheckBox] = {}
         frow = QHBoxLayout()
         frow.addWidget(QLabel("Show"))
         for lane in LANES:
             cb = QCheckBox(LANE_LABELS[lane])
             cb.setStyleSheet(f"QCheckBox {{ color: {LANE_COLORS[lane]}; }}")
-            cb.setChecked(lane in lanes_on)
+            cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._lanes_changed)
             self.lane_boxes[lane] = cb
             frow.addWidget(cb)
@@ -249,6 +251,8 @@ class ViewerPage(Page):
             sc = QShortcut(QKeySequence(keys), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
             sc.activated.connect(fn)
+
+        ctx.timeline_markers_added.connect(lambda _m: self._merge_external())
 
         self._apply_volume()
         self._lanes_changed()
@@ -389,6 +393,7 @@ class ViewerPage(Page):
             if gen != self._gen or tl is not self.tl:
                 return
             self.data = data
+            self._merge_external(refresh=False)
             self._speech = [m for m in data.markers if m.lane == "speech"]
             self._speech_t = [m.t for m in self._speech]
             self.bar.set_data(data)
@@ -401,6 +406,19 @@ class ViewerPage(Page):
             self._on_position(self.player.current_time() if self.player else self.bar.t)
 
         run_bg(lambda: load_trip_data(tl, tdir, hfile), done, lambda err: self._failed(gen, err))
+
+    def _merge_external(self, refresh: bool = True) -> None:
+        """Swap in the markers other pages added (search hits etc.)."""
+        if not self.tl:
+            return
+        own = [m for m in self.data.markers if not m.external]
+        self.data.markers = own + external_markers(self.tl, self.ctx.timeline_markers)
+        self.data.finish()
+        if refresh:
+            self.bar.set_data(self.data)
+            self.route.set_data(self.data)
+            self._refresh_table()
+            self._show_info(self._now())
 
     def _find_highlights(self) -> None:
         tl = self.tl
@@ -427,7 +445,8 @@ class ViewerPage(Page):
 
     def _lanes_changed(self, *_):
         lanes = [l for l, cb in self.lane_boxes.items() if cb.isChecked()]
-        self.ctx.settings.setValue("viewer/lanes", ",".join(lanes))
+        self.ctx.settings.setValue("viewer/hidden_lanes",
+                                   ",".join(l for l in LANES if l not in lanes))
         self.bar.set_lanes(lanes)
         self.route.set_lanes(lanes)
         self._refresh_table()

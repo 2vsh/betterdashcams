@@ -191,3 +191,25 @@ def test_viewer_plays_trip_across_clips(app, tmp_path):
     assert wait(app, lambda: page.player.active.media.name.endswith("034200F.MP4"))
     page.player.pause()
     win.close()
+
+
+def test_viewer_takes_markers_from_other_pages(app, tmp_path):
+    pytest.importorskip("PySide6.QtMultimedia")
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.viewer import ViewerPage
+    from betterdashcams.viewer.timeline import from_clips
+    from betterdashcams.clips import scan_card
+    card = make_card(tmp_path / "card")
+    win = MainWindow()
+    page = next(p for p in win.pages if isinstance(p, ViewerPage))
+    page.set_timeline(from_clips(scan_card(card)[:2]))
+    assert wait(app, lambda: page.data.lane_counts()["locked"] == 0 and page.source_label.text()
+                and "reading" not in page.source_label.text())
+    win.ctx.add_timeline_markers([{"kind": "search", "label": "dog", "time": "2026-12-04T12:54:20"}])
+    assert [m.label for m in page.visible if m.lane == "search"] == ["dog"]
+    page._load_data()  # reloading events keeps them
+    assert wait(app, lambda: "reading" not in page.source_label.text())
+    assert page.data.lane_counts()["search"] == 1
+    win.ctx.clear_timeline_markers()
+    assert page.data.lane_counts()["search"] == 0
+    win.close()

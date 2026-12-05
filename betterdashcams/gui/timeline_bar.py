@@ -12,6 +12,7 @@ from ..viewer.markers import LANE_LABELS, LANES, Marker, TripData, fmt_clock
 from ..viewer.timeline import Timeline
 
 LANE_COLORS = {
+    "search": "#0ca678",
     "moment": "#e6a700", "brake": "#e03131", "loud": "#ae3ec9", "words": "#1c7ed6",
     "speech": "#74b9ff", "locked": "#c92a2a", "gap": "#868e96",
 }

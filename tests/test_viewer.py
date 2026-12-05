@@ -134,3 +134,19 @@ def test_load_trip_data_without_sources_explains(tmp_path):
     data = load_trip_data(from_clips(clips))
     assert data.markers == [] and any("GPS" in n for n in data.notes)
     assert any("highlights" in n for n in data.notes)
+
+
+def test_external_markers_by_clip_or_time(tmp_path):
+    from betterdashcams.viewer.markers import external_markers
+    m = tmp_path / "Movie"
+    clips = [fake_clip(m / "2026_1204_165410_000001F.MP4", 60),
+             fake_clip(m / "2026_1204_165510_000002F.MP4", 60)]
+    tl = from_clips(clips)
+    out = external_markers(tl, [
+        {"kind": "search", "label": "red truck", "source": "/x/2026_1204_165510_000002F.MP4",
+         "offset": 5, "duration": 3, "score": 0.8, "note": "hit"},
+        {"label": "by time", "time": "2026-12-04T16:54:30"},
+        {"label": "other day", "time": "2026-12-05T10:00:00"},
+    ])
+    assert [(x.t, x.lane, x.end) for x in out] == [(65.0, "search", 68.0), (20.0, "search", None)]
+    assert all(x.external for x in out)

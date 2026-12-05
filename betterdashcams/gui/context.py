@@ -66,6 +66,12 @@ class AppContext(QObject):
     scan_progress = Signal(int, int, str)
     scan_failed = Signal(str)  # why there is no scan (no card, not found, error)
     status = Signal(str)  # one-line message for the status bar
+    # Extra markers other pages put on the Trip Viewer's timeline (e.g. search
+    # hits). Emits the list just added. Each marker is a dict:
+    # {"kind": "search", "label": str, "time": ISO camera-clock str,
+    #  "source": clip path str, "offset": s into that clip, "duration": s,
+    #  "score": float, "note": str}. Only time or source+offset is required.
+    timeline_markers_added = Signal(object)
 
     def __init__(self, jobs: JobManager | None = None, parent=None):
         super().__init__(parent)
@@ -73,6 +79,16 @@ class AppContext(QObject):
         self.card: str = str(QSettings().value("card", "") or "")
         self.scan: CardScan | None = None
         self.scanning = False
+        self.timeline_markers: list[dict] = []
+
+    def add_timeline_markers(self, markers: list[dict]) -> None:
+        markers = list(markers)
+        self.timeline_markers.extend(markers)
+        self.timeline_markers_added.emit(markers)
+
+    def clear_timeline_markers(self) -> None:
+        self.timeline_markers.clear()
+        self.timeline_markers_added.emit([])
 
     @property
     def settings(self) -> QSettings:

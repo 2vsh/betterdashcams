@@ -26,8 +26,8 @@ from ..highlights import braking, gps, keywords
 from .timeline import Timeline
 
 # Lane order on the timeline (top to bottom) and in the filters.
-LANES = ["moment", "brake", "loud", "words", "speech", "locked", "gap"]
-LANE_LABELS = {"moment": "Highlights", "brake": "Hard brake", "loud": "Loud",
+LANES = ["search", "moment", "brake", "loud", "words", "speech", "locked", "gap"]
+LANE_LABELS = {"search": "Search hits", "moment": "Highlights", "brake": "Hard brake", "loud": "Loud",
                "words": "Keywords", "speech": "Speech", "locked": "Locked clip",
                "gap": "Rec. gap"}
 
@@ -40,6 +40,7 @@ class Marker:
     detail: str = ""
     end: float | None = None  # spans (speech lines, locked clips) end here
     score: float = 0.0
+    external: bool = False  # handed over by another page (AppContext.timeline_markers)
 
     @property
     def key(self) -> tuple:
@@ -246,4 +247,34 @@ def load_trip_data(
     return data.finish()
 
 
-__all__ = ["LANES", "LANE_LABELS", "Fix", "Marker", "TripData", "load_trip_data", "fmt_clock"]
+def external_markers(tl: Timeline, items: list[dict]) -> list[Marker]:
+    """Place markers handed over by other pages (``AppContext.timeline_markers``).
+
+    Placed by source clip + offset when the clip is part of this trip, else by
+    wall-clock ``time``; markers outside the trip are dropped. ``kind`` picks
+    the lane when it names one, otherwise they go in the "search" lane.
+    """
+    out = []
+    for it in items:
+        t = None
+        src = it.get("source")
+        seg = tl.find(str(src)) if src else None
+        if seg is not None:
+            t = seg.offset + float(it.get("offset") or 0.0)
+        elif it.get("time"):
+            try:
+                t = tl.time_at_wall(datetime.fromisoformat(str(it["time"])))
+            except ValueError:
+                t = None
+        if t is None:
+            continue
+        kind = it.get("kind")
+        lane = kind if kind in LANES and kind != "gap" else "search"
+        dur = float(it.get("duration") or 0.0)
+        out.append(Marker(t, lane, str(it.get("label") or kind or "marker"),
+                          str(it.get("note") or ""), end=t + dur if dur > 0 else None,
+                          score=float(it.get("score") or 0.0), external=True))
+    return out
+
+
+__all__ = ["external_markers", "LANES", "LANE_LABELS", "Fix", "Marker", "TripData", "load_trip_data", "fmt_clock"]
