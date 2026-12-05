@@ -186,13 +186,38 @@ if [ "$OS" = linux ]; then
     fi
 fi
 
+# --------------------------------------------------------------- disk space
+free_gb() {  # free GB on the filesystem holding $1 (walks up to an existing dir)
+    d="$1"
+    while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+    df -Pk "$d" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1048576 }'
+}
+NEED_GB=3   # packages + pip cache + Whisper model
+if [ "$OS" = linux ] && command -v nvidia-smi >/dev/null 2>&1; then NEED_GB=5; fi  # + CUDA libs
+for where in "$ROOT" "$HOME"; do
+    gb="$(free_gb "$where")"
+    if [ -n "$gb" ] && [ "$gb" -lt "$NEED_GB" ]; then
+        warn "Only ${gb} GB free on the disk with $where; the install needs about ${NEED_GB} GB."
+        warn "Running out of space part-way leaves a broken install. Free up space first."
+        confirm "Continue anyway?" || fail "not enough free disk space (need about ${NEED_GB} GB)."
+        break
+    fi
+done
+
 # --------------------------------------------------------------- venv + package
 step 2/4 "Python environment (.venv)"
-if [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+venv_ok() {  # the venv runs, is new enough, and has a working pip
+    [ -x "$VENV/bin/python" ] &&
+    "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 &&
+    "$VENV/bin/python" -m pip --version >/dev/null 2>&1
+}
+if venv_ok; then
     say "  Reusing existing .venv"
 else
-    rm -rf "$VENV"
-    "$PY" -m venv "$VENV" || fail "could not create .venv"
+    [ -e "$VENV" ] && say "  Existing .venv is broken or incomplete (e.g. an earlier run ran out of space); rebuilding it."
+    rm -rf "$VENV" || fail "could not remove the old .venv; delete $VENV by hand and run this again."
+    "$PY" -m venv "$VENV" || fail "could not create .venv (out of disk space?)"
+    venv_ok || fail "the new .venv has no working pip (out of disk space?)"
 fi
 VPY="$VENV/bin/python"
 "$VPY" -m pip install --upgrade pip --quiet || fail "could not update pip"
@@ -209,7 +234,7 @@ elif [ "$OS" = mac ]; then
 else
     say "  No NVIDIA GPU found. Transcription will run on the CPU."
 fi
-"$VPY" -m pip install -e "${ROOT}[${EXTRAS}]" || fail "pip could not install bdc (see the error above)"
+"$VPY" -m pip install -e "${ROOT}[${EXTRAS}]" || fail "pip could not install bdc (see the error above). If it says 'No space left on device', free up space and run this again."
 
 # --------------------------------------------------------------- PATH + launcher
 step 4/4 "Adding bdc to your PATH and creating the app launcher"

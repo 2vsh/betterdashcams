@@ -97,13 +97,40 @@ echo [2/4] FFmpeg found.
 
 rem ---------------------------------------------------------------- venv + package
 rem (no parenthesised blocks around paths: the folder name may contain parentheses)
-if exist "%VENV%\Scripts\python.exe" goto :have_venv
+rem Free space check: about 3 GB, 5 GB with the CUDA libraries.
+set "NEED_GB=3"
+where nvidia-smi >nul 2>nul
+if not errorlevel 1 set "NEED_GB=5"
+set "FREE_GB="
+for /f %%G in ('powershell -NoProfile -Command "[math]::Floor((Get-Item -LiteralPath $env:ROOT).PSDrive.Free / 1GB)"') do set "FREE_GB=%%G"
+if not defined FREE_GB goto :space_ok
+if %FREE_GB% GEQ %NEED_GB% goto :space_ok
+echo.
+echo  WARNING: only %FREE_GB% GB free on this drive; the install needs about %NEED_GB% GB.
+echo  Running out of space part-way leaves a broken install. Free up space first,
+echo  or press any key to try anyway.
+pause >nul
+:space_ok
+
+rem Reuse .venv only if its python and pip both work; an earlier run that ran
+rem out of space can leave one without pip.
+if not exist "%VENV%\Scripts\python.exe" goto :make_venv
+"%VENV%\Scripts\python.exe" -m pip --version >nul 2>nul
+if errorlevel 1 goto :broken_venv
+echo [3/4] Reusing existing environment in .venv
+goto :venv_done
+:broken_venv
+echo [3/4] Existing .venv is broken or incomplete, rebuilding it
+rmdir /s /q "%VENV%"
+if exist "%VENV%" echo  Could not delete the old .venv folder. Delete it by hand and run install.bat again.
+if exist "%VENV%" goto :fail
+:make_venv
 echo [3/4] Creating environment in .venv
 %PY% -m venv "%VENV%"
 if errorlevel 1 goto :fail
-goto :venv_done
-:have_venv
-echo [3/4] Reusing existing environment in .venv
+"%VENV%\Scripts\python.exe" -m pip --version >nul 2>nul
+if errorlevel 1 echo  The new .venv has no working pip. Is the disk full?
+if errorlevel 1 goto :fail
 :venv_done
 set "VPY=%VENV%\Scripts\python.exe"
 "%VPY%" -m pip install --upgrade pip
