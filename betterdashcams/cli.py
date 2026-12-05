@@ -1,0 +1,39 @@
+"""`bdc` command line entry point.
+
+Each feature registers its own subcommands here with one line.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import __version__
+from .ffmpeg import FFmpegError
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="bdc", description="Better dashcam footage tools.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    from .combine import command as combine_cmd
+    combine_cmd.add_parser(sub)
+    # Other features: add `from .<feature> import command; command.add_parser(sub)` here.
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args) or 0
+    except FFmpegError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
