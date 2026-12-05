@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .index import Index, Source
@@ -82,9 +82,18 @@ class Moment:
             bits.append(f"{self.speed_kmh:.0f} km/h")
         if self.said:
             bits.append(f"said: {self.said}")
-        return {"kind": "search", "label": self.query, "time": self.time,
+        # The marker covers start..end, so it begins at ``start``, not at the
+        # peak frame (which can be anywhere inside the merged stretch).
+        lead = max(self.offset - self.start, 0.0)
+        at = self.clip_offset if self.clip_source else self.offset
+        lead = min(lead, at)  # stay inside the clip that holds the peak
+        when = self.time
+        if when and lead:
+            when = (datetime.fromisoformat(when) - timedelta(seconds=lead)).isoformat(
+                timespec="seconds")
+        return {"kind": "search", "label": self.query, "time": when,
                 "source": self.clip_source or self.source,
-                "offset": round(self.clip_offset if self.clip_source else self.offset, 2),
+                "offset": round(at - lead, 2),
                 "duration": round(max(self.end - self.start, 0.0), 2),
                 "score": round(self.recheck["yes"] if self.recheck else self.prob, 3),
                 "note": " · ".join(bits)}

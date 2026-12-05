@@ -73,14 +73,20 @@ def thin(times: list[float], step: float) -> list[int]:
 
 
 def sample(path: str | Path, step: float = 1.0, *, fast: bool = True,
-           width: int = WIDTH, height: int = HEIGHT) -> Frames:
-    """About one frame every ``step`` seconds of the whole video."""
+           width: int = WIDTH, height: int = HEIGHT, extra_output: list[str] | None = None) -> Frames:
+    """About one frame every ``step`` seconds of the whole video.
+
+    ``extra_output`` adds a second ffmpeg output to the first pass, so other
+    data (the audio, see ``betterdashcams.decode``) comes out of the same read.
+    """
     ffmpeg = require("ffmpeg")
     base = [ffmpeg, "-hide_banner", "-nostats", "-loglevel", "info", "-nostdin"]
     out = ["-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    extra = list(extra_output or [])
     if fast:
         cmd = base + ["-skip_frame", "nokey", "-i", str(path),
-                      "-vf", f"scale={width}:{height},showinfo", "-fps_mode", "passthrough"] + out
+                      "-vf", f"scale={width}:{height},showinfo", "-fps_mode", "passthrough"] + out + extra
+        extra = []
         times, images, _ = _run(cmd, width, height)
         keep = thin(times, step)
         if len(keep) >= 2:
@@ -88,7 +94,7 @@ def sample(path: str | Path, step: float = 1.0, *, fast: bool = True,
             # Keyframes close enough together to give roughly the asked rate?
             if span / (len(keep) - 1) <= step * 1.6:
                 return Frames([times[i] for i in keep], [images[i] for i in keep], "keyframes")
-    cmd = base + ["-i", str(path), "-vf", f"fps=1/{step:g},scale={width}:{height},showinfo"] + out
+    cmd = base + ["-i", str(path), "-vf", f"fps=1/{step:g},scale={width}:{height},showinfo"] + out + extra
     times, images, _ = _run(cmd, width, height)
     times = [t if t == t else i * step for i, t in enumerate(times)]
     return Frames(times, images, "decode")

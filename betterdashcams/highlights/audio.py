@@ -7,7 +7,6 @@ louder than the clip's own background (road noise varies a lot with speed).
 from __future__ import annotations
 
 import math
-import subprocess
 from array import array
 
 from .events import Event
@@ -16,10 +15,13 @@ RATE = 16000
 
 
 def loudness_db(path: str, window_s: float = 0.1, ffmpeg: str = "ffmpeg") -> list[float]:
-    """Return dBFS per window for the clip's audio ([] if it has none)."""
-    cmd = [ffmpeg, "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0?",
-           "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]
-    raw = subprocess.run(cmd, capture_output=True, check=False).stdout
+    """Return dBFS per window for the clip's audio ([] if it has none).
+
+    The audio comes from the shared decode cache (``betterdashcams.decode``),
+    so a clip already transcribed or indexed is not decoded again.
+    """
+    from ..decode import audio
+    raw, _ = audio(path)
     if len(raw) < 2:
         return []
     samples = array("h")

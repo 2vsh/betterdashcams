@@ -61,8 +61,40 @@ pip install -e .
 bdc trips /Volumes/Untitled                  # list trips found on the card
 bdc combine /Volumes/Untitled -o ~/Movies/dashcam            # join every trip
 bdc combine /Volumes/Untitled -o out --date 2026-12-04       # one day
-bdc combine /Volumes/Untitled -o out --trip 57 --dry-run     # preview one trip
+bdc combine /Volumes/Untitled -o out --trip 2026-12-04_125413 --dry-run  # preview one trip (ID from `bdc trips`)
 ```
+
+## Import (plug in the card)
+
+```sh
+bdc import auto -l D:\Dashcam --then all     # copy new footage, then combine + transcribe + highlights
+bdc import /Volumes/Untitled -l ~/Dashcam -n  # preview what would be copied
+bdc import-check auto -l ~/Dashcam            # is every file on the card in the library? (safe to wipe)
+bdc import-watch -l ~/Dashcam --then all      # leave running: imports each time the card is inserted
+bdc cards                                     # which mounted volumes look like the dashcam card
+```
+
+The **Import** page in the app does the same: it watches for the card (a
+volume with `DCIM/Movie` holding camera-named files) on macOS, Windows and
+Linux and imports it as soon as it's plugged in.
+
+* **Library.** A folder on your computer or an external drive. `DCIM/` inside it
+  mirrors the card, so every command and page can use the library like a card
+  ("Browse library"). Outputs go to `Combined/`, `Transcripts/`, `Highlights/`.
+* **Verified.** Each file is copied to a `.part` file, read back and compared
+  (BLAKE2b) with the bytes read from the card before it counts as imported.
+* **Deduplicated.** Files already in the library are skipped. A clip the camera
+  locked later (moved into `RO`) is moved to `RO` in the library too. A different
+  file with the same name is kept under `Conflicts/`, never overwritten.
+* **Disk space.** Import stops before the library drive drops below *Keep free*
+  (default 5 GB). Combined videos take about as much space again as the clips.
+* **Never deletes from the card.** `bdc import-check` re-reads the whole card and
+  says "safe to wipe" only when every clip and photo is in the library byte for
+  byte. Then format the card in the camera's menu.
+* **Shared library store** (`<library>/.bdc/library.db`, `betterdashcams/library.py`):
+  every clip by a stable ID (the camera's file stem), its duration and per-second
+  GPS, per-clip results of other features, and the import history. New features
+  should read from here rather than re-scanning the card.
 
 ## Desktop app
 
@@ -130,8 +162,12 @@ The card is only read. `bdc combine` refuses to write inside it.
   skipped and listed in the sidecar. If codec settings change mid-trip the
   output is split into `_part1`, `_part2`, ...
 
-Note: the camera's per-second GPS data lives inside each source clip and is not
-carried into the joined file. Use the sidecar offsets to map back to it.
+* The camera's per-second GPS track is not part of the joined video, so it is
+  saved next to it: per clip in the `.json` sidecar (the Trip Viewer uses it
+  after the card has looped over the originals) and as a `.gpx` track for
+  maps and other apps.
+* `--faststart` puts the MP4 index at the front for web streaming. It is off by
+  default because it writes each (multi-GB) file a second time.
 
 ## Highlights
 
@@ -205,6 +241,8 @@ templates are first guesses; tune them on real footage.
 ```
 betterdashcams/
   clips.py        shared card scanner (Clip, scan_card)
+  library.py      shared footage library: clip IDs, GPS, per-clip results (SQLite)
+  importer/       card detection + verified import (`bdc import`, `import-check`, `cards`)
   ffmpeg.py       ffprobe/ffmpeg helpers
   cli.py          `bdc` entry point; each feature registers its subcommands
   combine/        trips + lossless join (`bdc trips`, `bdc combine`)

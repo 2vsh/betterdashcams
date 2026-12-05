@@ -64,7 +64,9 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
 
     def decode(it: Item):
         t0 = time.monotonic()
-        f = fr.sample(it.path, step, fast=fast)
+        # Shared decode: grabs the audio for highlights/transcription in the same read.
+        from ..decode import frames as decode_frames
+        f = decode_frames(it.path, step, fast=fast)
         thumbs = [fr.jpeg(im) for im in f.images]
         return f, thumbs, time.monotonic() - t0
 
