@@ -71,6 +71,19 @@ and Windows. It has a page per feature:
   Loud spikes need audio analysis, so **Find highlights for this trip** runs
   `bdc highlights` on just that trip in the Jobs panel. Video playback needs Qt
   Multimedia (`PySide6-Addons`, part of the `gui` extra).
+* **Map**: every trip's GPS route on one map, from the footage library (all
+  imported trips) plus whatever is on the card. Filter by date (or last 7/30/90
+  days), drive/parking, a named place ("trips that pass near Home") or an area
+  you draw with Shift+drag. Pins mark highlight moments (◆, from
+  `highlights.json`), hard brakes, locked clips (■) and Event Search hits.
+  Colour routes by trip or by speed. Hover for details; double-click a route or
+  pin (or a row in the Trips / Pins tables) to open the Trip Viewer at that
+  moment. The Places tab names places (right-click the map → *Add a place
+  here*) and lists frequent stops, i.e. where trips most often start and end.
+  The street map comes from OpenStreetMap tiles: only what's on screen is
+  downloaded, two at a time, cached on disk for 30 days. Untick *Map tiles* to
+  stay fully offline (routes on a plain grid). GPS read from card clips is
+  cached too, so only new clips are parsed.
 
 Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
 the window never freezes, jobs queue up and can be cancelled, and each job shows
@@ -180,6 +193,7 @@ betterdashcams/
   transcribe/     offline speech-to-text (`bdc transcribe`, `bdc transcribe-search`)
   highlights/     hard braking, loud moments, keywords -> short clips (`bdc highlights`)
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
+  mapview/        trip routes, pins, places and filters for the Map page
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel
     jobs.py       runs `bdc` subcommands in the background
