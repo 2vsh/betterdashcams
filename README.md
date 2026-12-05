@@ -3,7 +3,29 @@
 All in one toolkit for dashcam footage. First feature: join the camera's
 1-minute loop clips into one video per trip, without re-encoding.
 
-## Install
+## Download the app (no Python needed)
+
+Ready-made builds are on the [Releases page](https://github.com/2vsh/betterdashcams/releases):
+`nightly` is rebuilt from `main` each night it changes, and `v*` tags are stable releases.
+FFmpeg is included.
+
+| System | File | First open |
+| --- | --- | --- |
+| **macOS** (Apple Silicon) | `Betterdashcams-<version>-macOS-arm64.zip` | Unzip, drag `Betterdashcams.app` to Applications. It is not notarized, so macOS blocks the first open: System Settings > Privacy & Security > **Open Anyway** (or `xattr -dr com.apple.quarantine /Applications/Betterdashcams.app`). |
+| **Windows** (x64) | `Betterdashcams-<version>-Windows-x64.zip` | Unzip anywhere, run `Betterdashcams.exe`. On a SmartScreen warning: More info > Run anyway. |
+
+Transcription and event search are too big to ship (PyTorch alone is 1-4 GB),
+so the app downloads them the first time you need them: the **Install
+transcription** / **Install event search** buttons on those pages, or
+`bdc extras install transcribe` / `bdc extras install search`. They go into a
+per-user folder (`%LOCALAPPDATA%\betterdashcams\extras` on Windows,
+`~/Library/Application Support/betterdashcams/extras` on macOS);
+`bdc extras` lists what is installed and `bdc extras reset` deletes it all.
+
+The app also contains the command line: `bdc.exe` next to `Betterdashcams.exe`,
+or `Betterdashcams.app/Contents/MacOS/bdc` on a Mac.
+
+## Install from source
 
 Download the repo (Code > Download ZIP, or `git clone`) and unzip it somewhere
 permanent. Then run the installer for your system:
@@ -296,6 +318,17 @@ betterdashcams/
    `pages/base.py`; `pages/combine.py` is a full example). Read the card from
    `self.ctx.scan`, start work with `self.ctx.jobs.submit(title, [args...])`.
 3. Add the class to `PAGES` in `pages/__init__.py`.
+
+## Building the app
+
+`packaging/` holds the PyInstaller build. `python packaging/build.py` downloads
+a static FFmpeg (`fetch_ffmpeg.py`), builds the app with both executables
+(window + `bdc`), smoke-tests it and zips it into `dist/`. The
+[Build app](.github/workflows/build-app.yml) workflow runs this on macOS and
+Windows for tags, nightly, and pull requests that touch packaging; run it by
+hand from the Actions tab to publish a fresh nightly. Inside the app,
+`betterdashcams/runtime.py` puts the bundled FFmpeg on PATH, points GUI jobs at
+the bundled `bdc`, and adds the extras folder to `sys.path`.
 
 ## Tests
 

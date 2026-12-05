@@ -68,8 +68,11 @@ class TranscribePage(Page):
         self.run_btn = QPushButton("Transcribe card")
         self.run_btn.clicked.connect(self._run)
         self.engine_note = QLabel()
+        self.install_btn = QPushButton("Install transcription")
+        self.install_btn.clicked.connect(self._install)
         run_row = QHBoxLayout()
         run_row.addWidget(self.engine_note, 1)
+        run_row.addWidget(self.install_btn)
         run_row.addWidget(self.run_btn)
 
         box = QGroupBox("Run")
@@ -112,11 +115,18 @@ class TranscribePage(Page):
 
     # ----------------------------------------------------------------- run
     def _check_engine(self):
+        importlib.invalidate_caches()
         ok = importlib.util.find_spec("faster_whisper") is not None
         self.engine_note.setText(
             "faster-whisper installed. The first run downloads the model." if ok else
-            "<span style='color:#c33'>faster-whisper is not installed: "
-            "pip install -e '.[transcribe]'</span>")
+            "<span style='color:#c33'>faster-whisper is not installed.</span> Click "
+            "<b>Install transcription</b> (runs <code>bdc extras install transcribe</code>; "
+            "adds the CUDA libraries on NVIDIA PCs).")
+        self.install_btn.setVisible(not ok)
+
+    def _install(self):
+        self.ctx.jobs.submit("Install transcription", ["extras", "install", "transcribe"],
+                             on_finish=lambda job: self._check_engine())
 
     def _run(self):
         if not self.ctx.card:
