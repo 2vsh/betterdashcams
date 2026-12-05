@@ -1,6 +1,28 @@
 @echo off
 setlocal EnableExtensions
 title betterdashcams installer
+
+rem Run the real installer in a child cmd so this window always stays open
+rem afterwards, even if something inside crashes or exits unexpectedly.
+if "%~1"=="--inner" goto :main
+cmd /d /c ""%~f0" --inner"
+set "RC=%ERRORLEVEL%"
+echo.
+if "%RC%"=="0" goto :outer_ok
+echo  ============================================================
+echo   Install FAILED ^(exit code %RC%^). Scroll up to read the error,
+echo   or copy this window's text and send it over.
+echo  ============================================================
+goto :outer_end
+:outer_ok
+echo  Install finished.
+:outer_end
+echo.
+echo  Press any key to close this window.
+pause >nul
+exit /b %RC%
+
+:main
 cd /d "%~dp0"
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
@@ -148,15 +170,11 @@ echo.
 echo  ^(E:\ is your SD card's drive letter.^) The first transcription downloads
 echo  the Whisper model ^(a few hundred MB^). With an RTX card, try --model large-v3.
 echo  To update later: git pull, then run install.bat again.
-echo.
-pause
 exit /b 0
 
 :fail
 echo.
 echo  Install did not finish. Scroll up for the error.
-echo.
-pause
 exit /b 1
 
 rem ---------------------------------------------------------------- helpers

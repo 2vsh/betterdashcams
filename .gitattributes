@@ -1,2 +1,4 @@
-*.bat text eol=crlf
-*.cmd text eol=crlf
+# Stored with CRLF in the repo itself, so the file also works when downloaded
+# raw or from a ZIP. cmd.exe can mis-jump to labels in LF-only batch files.
+*.bat -text
+*.cmd -text
