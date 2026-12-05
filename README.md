@@ -84,6 +84,11 @@ and Windows. It has a page per feature:
   downloaded, two at a time, cached on disk for 30 days. Untick *Map tiles* to
   stay fully offline (routes on a plain grid). GPS read from card clips is
   cached too, so only new clips are parsed.
+* **Export**: make a highlight reel from `highlights.json` (pick moments or take
+  the top N) or export one stretch of footage, with speed, date/time, a mini-map
+  and a label burned in. Shows which clips each export uses, GPS coverage and top
+  speed before you start, renders a **Preview frame** with the overlay, and lists
+  past exports. See [Export](#export-reels-and-clips).
 
 Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
 the window never freezes, jobs queue up and can be cancelled, and each job shows
@@ -136,6 +141,40 @@ when several happen together); `--min-score` (default 2) and `--top` choose
 which get cut. Everything found is in `highlights.json`. GPS and loudness are
 cached in `<out>/.cache`, so re-running with other thresholds is instant. All
 thresholds are first guesses from one day of footage; see `bdc highlights -h`.
+
+## Export (reels and clips)
+
+```sh
+bdc export reel ~/Dashcam                                   # library: every moment in Highlights/highlights.json
+bdc export reel /Volumes/Untitled --highlights highlights/highlights.json --top 8
+bdc export reel ~/Dashcam --pick 1,4,5 --pre 4 --post 8 -o reel.mp4
+bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --before 10 --after 20
+bdc export clip ~/Dashcam --from 2026-12-04T16:54:00 --to 2026-12-04T16:58:00 --overlay speed,map
+bdc export clip /Volumes/Untitled --at 2026-12-04T16:54:50 --copy -o ~/Desktop   # instant, no overlay
+bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --still preview.png         # one frame, to check the look
+```
+
+* **Overlay** (`--overlay`, default all): speed (bottom left, `--units mph|kmh`,
+  default mph), camera date and time under it, a north-up mini-map of the
+  segment's route with the part already driven, a dot that glides between GPS
+  fixes, a scale bar and coordinates (bottom right), and for reels a label such
+  as "Hard braking: 0.45 g, 72 -> 40 km/h" (top left). Drawn by FFmpeg's libass
+  (`ass` filter) as vector shapes, so no map tiles and no extra Python packages.
+  Single-second GPS dropouts are smoothed; a missing fix shows `--`.
+* **Speed of export**: overlays mean a re-encode. The default is 1080p
+  (`--height`, never upscales; `source` keeps 4K) with libx264. `--encoder
+  h264_nvenc` (NVIDIA), `h264_videotoolbox` (Mac) or `h264_qsv` (Intel) are much
+  faster. `--copy` skips encoding entirely: no overlay, cuts on keyframes.
+* **Reels**: each moment gets `--pre`/`--post` seconds (default 6/6, at most
+  `--max-length` 25 s), crosses clip boundaries but never a recording gap, and
+  fades in and out (`--no-fade` for hard cuts). Segments are encoded with the
+  same settings and joined without re-encoding.
+* **Output**: `<library>/Exports` for a library, else `./exports`, or `-o` (a
+  folder or an `.mp4`). Each video gets a `.json` sidecar with every segment's
+  place in the video, its source clips and in/out points, GPS coverage and top
+  speed. The card is never written to.
+* GPS comes from the footage library when the clips are imported, otherwise
+  straight from each clip (cached).
 
 ## Event search (natural language)
 
@@ -190,6 +229,7 @@ betterdashcams/
   highlights/     hard braking, loud moments, keywords -> short clips (`bdc highlights`)
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
   mapview/        trip routes, pins, places and filters for the Map page
+  export/         reels and clips with burned-in overlays (`bdc export reel|clip`)
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel
     jobs.py       runs `bdc` subcommands in the background
