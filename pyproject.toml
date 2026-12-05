@@ -13,6 +13,8 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 transcribe = ["faster-whisper>=1.0"]
+# NVIDIA GPU transcription: CUDA 12 cuBLAS + cuDNN 9 runtime libraries for CTranslate2.
+gpu = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"]
 
 [project.scripts]
 bdc = "betterdashcams.cli:main"
