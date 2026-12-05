@@ -99,6 +99,38 @@ def parse_name(path: str | os.PathLike, root: str | os.PathLike | None = None) -
     )
 
 
+# A clock change (daylight saving time ending) moves the camera clock back an
+# hour, so later clips can carry earlier times than the ones before them.
+_MAX_CLOCK_STEP_BACK = timedelta(minutes=65)
+_MAX_CLOCK_CHANGES = 2
+
+
+def sort_recording_order(clips: Iterable[Clip]) -> list[Clip]:
+    """Sort clips in the order they were recorded.
+
+    Normally that is just time order. But when the clock goes back an hour the
+    file names repeat that hour, and time order would interleave the two
+    hours. The sequence number keeps counting through a clock change, so it is
+    used when it only disagrees with the clock by a step back of about an hour
+    (at most twice). Anything else, such as folders from two cards mixed
+    together or the counter wrapping, falls back to time order.
+    """
+    clips = list(clips)
+    by_time = sorted(clips, key=lambda c: (c.start, c.seq, c.camera))
+    by_seq = sorted(clips, key=lambda c: (c.seq, c.start, c.camera))
+    if by_seq == by_time:
+        return by_time
+    steps_back = 0
+    for a, b in zip(by_seq, by_seq[1:]):
+        if b.start < a.start:
+            if a.start - b.start > _MAX_CLOCK_STEP_BACK:
+                return by_time
+            steps_back += 1
+    if steps_back > _MAX_CLOCK_CHANGES:
+        return by_time
+    return by_seq
+
+
 def find_dcim(root: str | os.PathLike) -> Path:
     """Accept a card root, its DCIM folder, or any folder inside it."""
     root = Path(root)
@@ -108,7 +140,8 @@ def find_dcim(root: str | os.PathLike) -> Path:
 
 
 def scan_card(root: str | os.PathLike, *, photos: bool = False) -> list[Clip]:
-    """Return every recognised clip under ``root``, sorted by start time.
+    """Return every recognised clip under ``root`` in recording order
+    (start time, see ``sort_recording_order`` for clock changes).
 
     Hidden files (including macOS ``._*`` AppleDouble files) are skipped. If
     the same clip (same sequence number and camera) appears twice, for example
@@ -130,7 +163,7 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False) -> list[Clip]:
             prev = found.get(key)
             if prev is None or (clip.locked and not prev.locked):
                 found[key] = clip
-    return sorted(found.values(), key=lambda c: (c.start, c.seq, c.camera))
+    return sort_recording_order(found.values())
 
 
 def filter_clips(

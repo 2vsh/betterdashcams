@@ -91,3 +91,36 @@ def test_main_window_scans_card(app, tmp_path):
     assert "--dry-run" in job.args and job.args[job.args.index("--trip") + 1] == "1"
     assert wait(app, lambda: job.finished is not None)
     win.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses os.setpgrp")
+def test_job_cancel_kills_children(app):
+    # Like `bdc combine` running ffmpeg: cancelling must stop the child too.
+    from betterdashcams.gui.jobs import JobManager
+    code = ("import os, subprocess, sys, time\n"
+            "if os.environ.get('BDC_OWN_PROCESS_GROUP'): os.setpgrp()\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "print('child', p.pid, flush=True)\n"
+            "time.sleep(30)\n")
+    jm = JobManager(program=[sys.executable, "-c", code])
+    job = jm.submit("parent", [])
+    assert wait(app, lambda: any(l.startswith("child ") for l in job.log))
+    child = int(next(l for l in job.log if l.startswith("child ")).split()[1])
+    jm.cancel(job)
+    assert wait(app, lambda: job.finished is not None)
+
+    def gone():
+        try:
+            os.waitpid(child, os.WNOHANG)  # not our child; raises
+        except ChildProcessError:
+            pass
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return True
+        # A killed but unreaped process shows as a zombie.
+        try:
+            return open(f"/proc/{child}/stat").read().split()[2] == "Z"
+        except OSError:
+            return True
+    assert wait(app, gone, timeout=5)

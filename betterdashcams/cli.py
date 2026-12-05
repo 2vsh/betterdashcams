@@ -6,6 +6,7 @@ Each feature registers its own subcommands here with one line.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from . import __version__
@@ -31,6 +32,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if os.environ.get("BDC_OWN_PROCESS_GROUP") and hasattr(os, "setpgrp"):
+        # Started by the GUI: lead a process group of our own so a Cancel can
+        # stop the ffmpeg children as well (see gui/jobs.py kill_tree).
+        try:
+            os.setpgrp()
+        except OSError:
+            pass
     args = build_parser().parse_args(argv)
     try:
         return args.func(args) or 0

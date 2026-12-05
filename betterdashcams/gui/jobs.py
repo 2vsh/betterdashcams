@@ -40,6 +40,31 @@ def fmt_secs(sec: float | None) -> str:
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
 
 
+def kill_tree(pid: int) -> bool:
+    """Kill process ``pid`` and everything it started (ffmpeg, ffprobe).
+
+    QProcess.kill() only ends ``bdc`` itself; its ffmpeg would keep running
+    and writing. Returns False if the tree could not be killed, so the caller
+    can fall back to killing just the one process.
+    """
+    if not pid:
+        return False
+    if sys.platform == "win32":
+        r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.returncode == 0
+    import os
+    import signal
+    try:
+        # bdc makes itself a process group leader when BDC_OWN_PROCESS_GROUP is set.
+        if os.getpgid(pid) != pid:
+            return False
+        os.killpg(pid, signal.SIGKILL)
+        return True
+    except OSError:
+        return False
+
+
 def console_python() -> str:
     """The interpreter to run ``bdc`` with. On Windows the GUI runs under
     pythonw.exe, which has no stdout, so use the python.exe next to it (Qt hides
@@ -118,7 +143,8 @@ class JobManager(QObject):
             self.changed.emit(job)
         elif job.state == RUNNING and job.process is not None:
             job.state = CANCELLED
-            job.process.kill()
+            if not kill_tree(int(job.process.processId())):
+                job.process.kill()
 
     def running(self) -> list[Job]:
         return [j for j in self.jobs if j.state == RUNNING]
@@ -140,6 +166,7 @@ class JobManager(QObject):
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUNBUFFERED", "1")
         env.insert("PYTHONIOENCODING", "utf-8")
+        env.insert("BDC_OWN_PROCESS_GROUP", "1")
         proc.setProcessEnvironment(env)
         buf = bytearray()
 

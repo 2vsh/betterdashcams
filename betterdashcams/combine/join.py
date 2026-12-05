@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -59,6 +60,32 @@ def _concat_line(path: Path) -> str:
     return f"file '{escaped}'\n"
 
 
+def _utc_offset(run: list[Clip], tries: int = 10) -> timedelta | None:
+    """Camera clock minus UTC, from the GPS of the first clips that have a fix."""
+    from ..highlights import gps  # pure Python, reads only the moov box
+    for clip in run[:tries]:
+        try:
+            off = gps.camera_utc_offset(gps.read_track(clip.path), clip.start)
+        except (OSError, ValueError, struct.error):
+            off = None
+        if off is not None:
+            return off
+    return None
+
+
+def creation_time_tag(start, offset: timedelta | None) -> str:
+    """MP4 creation_time for a trip that starts at ``start`` (camera clock).
+
+    With the camera's UTC offset known (from GPS) the tag is exact UTC. Without
+    it, ffmpeg reads a time with no zone as this computer's local time, which
+    is right only while the computer's zone matches the camera clock (it goes
+    an hour off across daylight saving time if the camera does not change).
+    """
+    if offset is None:
+        return f"{start:%Y-%m-%dT%H:%M:%S}"
+    return f"{start - offset:%Y-%m-%dT%H:%M:%S}Z"
+
+
 def output_name(trip: Trip, camera: str, part: int | None = None) -> str:
     suffix = f"_part{part}" if part else ""
     kind = "" if trip.kind == "drive" else f"_{trip.kind}"
@@ -91,6 +118,7 @@ def join_trip(
             log(f"  exists, skipping: {out} (use --overwrite)")
             continue
         tmp_out = out.with_suffix(".partial.mp4")
+        utc_offset = _utc_offset(run)
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
                                          encoding="utf-8") as lst:
             for clip in run:
@@ -102,8 +130,8 @@ def join_trip(
             "-map", "0:v:0", "-map", "0:a:0?",
             "-c", "copy",
             "-movflags", "+faststart",
-            # Camera clock is local time; tag it so players show the trip start.
-            "-metadata", f"creation_time={run[0].start:%Y-%m-%dT%H:%M:%S}",
+            # Players show this (converted to local time) as the recording date.
+            "-metadata", f"creation_time={creation_time_tag(run[0].start, utc_offset)}",
             "-metadata", f"title=Trip {trip.label} ({run[0].camera_name})",
             str(tmp_out),
         ]
@@ -136,6 +164,8 @@ def join_trip(
             "start": run[0].start.isoformat(),
             "end": (run[-1].start + timedelta(seconds=run[-1].duration or 0)).isoformat(),
             "duration": round(offset, 3),
+            # Camera clock minus UTC in hours, from GPS; null when no clip had a fix.
+            "utc_offset_hours": utc_offset.total_seconds() / 3600 if utc_offset is not None else None,
             "clips": entries,
             "skipped": [{"file": str(c.path), "reason": r} for c, r in skipped],
         }, indent=2) + "\n")
