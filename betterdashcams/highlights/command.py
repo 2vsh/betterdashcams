@@ -114,6 +114,7 @@ def run(args) -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     records = []
+    failed_cuts = 0
     for m in moments:
         rec = m.to_dict()
         start = m.start - dt.timedelta(seconds=args.pre)
@@ -126,8 +127,12 @@ def run(args) -> int:
         if not args.no_cut:
             cam = getattr(m.events[0].clip, "camera", None)
             pieces = cutter.pieces_for(start, end, timeline, anchor=m.start, camera=cam)
-            if pieces and cutter.cut(pieces, out / name, reencode=args.reencode):
+            if not pieces:
+                print(f"  no footage found around {m.start:%H:%M:%S} to cut", file=sys.stderr)
+            elif cutter.cut(pieces, out / name, reencode=args.reencode):
                 rec["video"] = name
+            if rec["video"] is None:
+                failed_cuts += 1
         records.append(rec)
         detail = "; ".join(f"{e['kind']}: {e['detail']}" for e in rec["events"][:3])
         print(f"{m.start:%Y-%m-%d %H:%M:%S}  score {m.score:5.1f}  {label:<18} {detail}")
@@ -137,5 +142,6 @@ def run(args) -> int:
          "settings": {k: v for k, v in vars(args).items() if k not in ("func",)
                       and not isinstance(v, Path)} | {"transcripts": str(transcripts) if transcripts else None},
          "moments": records}, indent=2, default=str) + "\n")
-    print(f"\n{len(records)} moments. Details in {out / 'highlights.json'}", file=sys.stderr)
+    note = f", {failed_cuts} could not be cut (see above)" if failed_cuts else ""
+    print(f"\n{len(records)} moments{note}. Details in {out / 'highlights.json'}", file=sys.stderr)
     return 0

@@ -90,10 +90,13 @@ def test_index_search_and_markers(card, tmp_path):
     assert {(m.stem, int(m.start), int(m.end)) for m in reds} == {
         ("2026_1204_125413_034200F", 3, 6), ("2026_1204_125422_034201F", 6, 9)}
     m = next(m for m in reds if m.locked)
-    assert m.time.startswith("2026-12-04T12:54:2") and m.kind == "drive"
+    # The peak is any frame of the red stretch (equal scores; which one wins
+    # depends on the platform's decoder), the marker spans the whole stretch.
+    assert "2026-12-04T12:54:28" <= m.time <= "2026-12-04T12:54:30" and m.kind == "drive"
     mk = m.marker()
     assert mk["kind"] == "search" and mk["label"] == "a red car" and mk["source"].endswith("034201F.MP4")
-    assert mk["duration"] == pytest.approx(3.0) and mk["time"] == m.time
+    assert mk["duration"] == pytest.approx(3.0)
+    assert mk["offset"] == pytest.approx(6.0) and mk["time"] == "2026-12-04T12:54:28"
 
     only_locked = query.search(idx, FakeEmbedder(), "red", filters=query.Filters(locked_only=True))
     assert {m.stem for m in only_locked} == {"2026_1204_125422_034201F"}

@@ -14,6 +14,14 @@ from betterdashcams.export.telemetry import Sample
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 
+
+def _has_ass():
+    from betterdashcams.export.render import has_filter
+    return bool(shutil.which("ffmpeg")) and has_filter("ass")
+
+
+needs_libass = pytest.mark.skipif(not _has_ass(), reason="ffmpeg built without libass")
+
 NAMES = ["2026_1204_165400_000001F.MP4", "2026_1204_165405_000002F.MP4",
          "2026_1204_165410_000003F.MP4"]
 
@@ -134,7 +142,7 @@ def test_label_for_moment():
 
 
 # ------------------------------------------------------------------ end to end
-@needs_ffmpeg
+@needs_libass
 def test_export_clip_with_overlay_across_clip_boundaries(tmp_path):
     from betterdashcams.cli import main
     lib = make_library(tmp_path / "lib")
@@ -155,7 +163,7 @@ def test_export_clip_with_overlay_across_clip_boundaries(tmp_path):
                  "--to", "2026-12-04T16:54:13"]) == 2
 
 
-@needs_ffmpeg
+@needs_libass
 def test_overlay_is_burned_in(tmp_path):
     """The same frame with and without the overlay must differ where the speed sits."""
     from betterdashcams.cli import main
@@ -168,7 +176,7 @@ def test_overlay_is_burned_in(tmp_path):
     assert a.read_bytes() != b.read_bytes()
 
 
-@needs_ffmpeg
+@needs_libass
 def test_export_reel_from_highlights_with_a_silent_clip(tmp_path):
     from betterdashcams.cli import main
     lib = make_library(tmp_path / "lib", audio=(True, True, False))
@@ -222,7 +230,7 @@ def test_export_never_writes_to_the_card(tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ GUI
-@needs_ffmpeg
+@needs_libass
 def test_export_page_lists_moments_plans_previews_and_exports(tmp_path, monkeypatch):
     import os
     import time

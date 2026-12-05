@@ -83,26 +83,48 @@ def _q(p) -> str:
     return "'" + str(Path(p).resolve()).replace("'", "'\\''") + "'"
 
 
-def cut(pieces, dest: Path, reencode: bool = False, ffmpeg: str = "ffmpeg") -> bool:
+def cut(pieces, dest: Path, reencode: bool = False, ffmpeg: str = "ffmpeg",
+        log=None) -> bool:
+    """Write ``pieces`` to ``dest``. Writes to ``<dest>.partial.mp4`` first, so
+    a failed or cancelled cut never leaves a broken file under the real name.
+    On failure, ffmpeg's error goes to ``log`` (default: stderr) and False is
+    returned."""
     if not pieces:
         return False
+    import sys
+    log = log or (lambda msg: print(msg, file=sys.stderr))
     dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".partial.mp4")
     codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac"] \
         if reencode else ["-c", "copy"]
     common = ["-map", "0:v:0", "-map", "0:a:0?", *codec, "-movflags", "+faststart",
-              "-avoid_negative_ts", "make_zero", "-y", str(dest)]
+              "-avoid_negative_ts", "make_zero", "-f", "mp4", "-y", str(tmp)]
+    listfile = None
     if len(pieces) == 1:
         clip, a, b = pieces[0]
         cmd = [ffmpeg, "-v", "error", "-nostdin", "-ss", f"{a:.3f}", "-i", str(clip.path),
                "-t", f"{b - a:.3f}", *common]
-        return subprocess.run(cmd).returncode == 0
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        for clip, a, b in pieces:
-            f.write(f"file {_q(clip.path)}\ninpoint {a:.3f}\noutpoint {b:.3f}\n")
-        listfile = f.name
-    try:
+    else:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            for clip, a, b in pieces:
+                f.write(f"file {_q(clip.path)}\ninpoint {a:.3f}\noutpoint {b:.3f}\n")
+            listfile = f.name
         cmd = [ffmpeg, "-v", "error", "-nostdin", "-f", "concat", "-safe", "0",
                "-i", listfile, *common]
-        return subprocess.run(cmd).returncode == 0
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        res = None
+        err = str(e)
     finally:
-        Path(listfile).unlink(missing_ok=True)
+        if listfile:
+            Path(listfile).unlink(missing_ok=True)
+    if res is not None and res.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+        tmp.replace(dest)
+        return True
+    tmp.unlink(missing_ok=True)
+    if res is not None:
+        lines = (res.stderr or "").strip().splitlines()
+        err = lines[-1] if lines else f"ffmpeg exited with {res.returncode}"
+    log(f"  cut failed for {dest.name}: {err}")
+    return False

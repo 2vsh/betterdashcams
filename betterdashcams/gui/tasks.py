@@ -36,8 +36,11 @@ _live: set[_Task] = set()
 
 
 def run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None],
-           on_error: Callable[[str], None] | None = None) -> None:
-    """Call ``fn()`` on a worker thread, then ``on_done(result)`` on the UI thread."""
+           on_error: Callable[[str], None] | None = None,
+           pool: QThreadPool | None = None) -> None:
+    """Call ``fn()`` on a worker thread, then ``on_done(result)`` on the UI thread.
+    ``pool``: a pool of the caller's own, so its quick work isn't stuck behind
+    long tasks in the shared one."""
     task = _Task(fn)
     task.setAutoDelete(False)
     _live.add(task)
@@ -49,4 +52,4 @@ def run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None],
 
     task.signals.done.connect(lambda r: finish(on_done, r))
     task.signals.failed.connect(lambda msg: finish(on_error, msg))
-    QThreadPool.globalInstance().start(task)
+    (pool or QThreadPool.globalInstance()).start(task)

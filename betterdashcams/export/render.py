@@ -65,6 +65,20 @@ class Segment:
 
 
 _probe_cache: dict[str, object] = {}
+_filters: set[str] | None = None
+
+
+def has_filter(name: str) -> bool:
+    """Whether this FFmpeg build has a filter (``ass`` needs libass)."""
+    global _filters
+    if _filters is None:
+        try:
+            out = subprocess.run([require("ffmpeg"), "-hide_banner", "-filters"],
+                                 capture_output=True, text=True, errors="replace").stdout
+            _filters = {ln.split()[1] for ln in out.splitlines() if len(ln.split()) > 2}
+        except (OSError, FFmpegError):
+            _filters = set()
+    return name in _filters
 
 
 def _probe(path) -> object:
@@ -176,6 +190,11 @@ def render_segment(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: En
         w, h = output_size(first.width or 1920, first.height or 1080, enc.height)
         ass = None
         if overlay.any:
+            if not has_filter("ass"):
+                raise FFmpegError(
+                    "this FFmpeg has no libass ('ass' filter), which draws the overlay. Install "
+                    "a full build (Windows: winget install Gyan.FFmpeg; Mac: brew install "
+                    "ffmpeg) or export with --overlay none.")
             ass = "overlay.ass"
             write_ass(Path(tmp) / ass, seg.samples, seg.duration, w, h, overlay, seg.label,
                       fade=FADE_S if fade else 0.0)
