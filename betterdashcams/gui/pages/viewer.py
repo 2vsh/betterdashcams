@@ -60,6 +60,7 @@ class ViewerPage(Page):
         self._speech: list[Marker] = []
         self._speech_t: list[float] = []
         self._gen = 0
+        self._pending_seek: tuple[str, float] | None = None  # (clip, offset) once loaded
         s = ctx.settings
 
         # ---------------------------------------------------------- source
@@ -269,6 +270,7 @@ class ViewerPage(Page):
             sc.activated.connect(fn)
 
         ctx.timeline_markers_added.connect(lambda _m: self._merge_external())
+        ctx.viewer_requested.connect(self.open_request)
 
         self._apply_volume()
         self._lanes_changed()
@@ -302,6 +304,21 @@ class ViewerPage(Page):
     def on_card_changed(self, path: str) -> None:
         self.trip_box.clear()
 
+    def open_request(self, req: dict) -> None:
+        """Open a trip at a moment (from the Map page and other pages)."""
+        if self.ctx.scan and self.trip_box.count() == 0:
+            self.on_card_scanned(self.ctx.scan)
+        src = req.get("source")
+        self._pending_seek = (str(src), float(req.get("offset") or 0.0)) if src else None
+        key = tuple(req["key"]) if req.get("key") else None
+        i = self.trip_box.findData(key) if key else -1
+        if i >= 0:
+            self.trip_box.setCurrentIndex(i)
+            self._trip_chosen()
+        elif req.get("clips"):
+            self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
+            self._open_clips(list(req["clips"]), str(req.get("title") or "Trip"))
+
     def _trip_chosen(self, _i: int = 0) -> None:
         key = self.trip_box.currentData()
         if not key:
@@ -309,8 +326,10 @@ class ViewerPage(Page):
         trip, cam = next(((t, c) for t, c in self.trips if (t.label, c) == key), (None, None))
         if trip is None:
             return
-        clips = trip.clips_for(cam)
-        title = f"Trip #{trip.index} {trip.start:%Y-%m-%d %H:%M} [{cam}]"
+        self._open_clips(trip.clips_for(cam),
+                         f"Trip #{trip.index} {trip.start:%Y-%m-%d %H:%M} [{cam}]")
+
+    def _open_clips(self, clips, title: str) -> None:
         self._loading(f"Reading {len(clips)} clips…")
         gen = self._next_gen()
         run_bg(lambda: from_clips(clips, title),
@@ -325,6 +344,7 @@ class ViewerPage(Page):
             self.open_combined(path)
 
     def open_combined(self, path: str | Path) -> None:
+        self._pending_seek = None
         self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
         self._loading(f"Opening {Path(path).name}…")
         gen = self._next_gen()
@@ -344,6 +364,12 @@ class ViewerPage(Page):
         self._show_source()
         self._update_buttons()
         self._on_position(0.0)
+        if self._pending_seek:
+            src, off = self._pending_seek
+            self._pending_seek = None
+            seg = tl.find(src)
+            if seg is not None:
+                self._seek(seg.offset + off - PREROLL)
         self._load_data()
 
     def _next_gen(self) -> int:

@@ -69,6 +69,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
             self.nav.addItem(cls.title)
         self.nav.currentRowChanged.connect(self._show_page)
+        self.ctx.page_requested.connect(self.show_page)
         central = QWidget()
         cl = QHBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -116,6 +117,12 @@ class MainWindow(QMainWindow):
         # macOS styles don't draw text on a busy bar, so the status bar carries it too.
         self.statusBar().showMessage(message)
         self.scan_bar.show()
+
+    def show_page(self, title: str) -> None:
+        for i, page in enumerate(self.pages):
+            if page.title == title:
+                self.nav.setCurrentRow(i)
+                return
 
     def _show_page(self, i: int) -> None:
         if i < 0:
