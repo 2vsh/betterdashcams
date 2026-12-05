@@ -75,6 +75,28 @@ def _add_nvidia_dll_dirs() -> None:
         pending = failed
 
 
+# Approximate download sizes, so the first run doesn't look like a hang.
+MODEL_SIZES = {"tiny": "75 MB", "base": "145 MB", "small": "480 MB", "medium": "1.5 GB",
+               "large-v1": "3 GB", "large-v2": "3 GB", "large-v3": "3 GB",
+               "large-v3-turbo": "1.6 GB", "turbo": "1.6 GB", "distil-large-v3": "1.5 GB"}
+
+
+def model_is_cached(name: str) -> bool | None:
+    """True if the model is already downloaded, False if not, None if unknown
+    (a local folder, or faster-whisper missing)."""
+    if Path(name).is_dir():
+        return True
+    try:
+        from faster_whisper.utils import download_model
+    except ImportError:
+        return None
+    try:
+        download_model(name, local_files_only=True)
+        return True
+    except Exception:
+        return False
+
+
 def load_model(s: Settings):
     _add_nvidia_dll_dirs()
     try:
