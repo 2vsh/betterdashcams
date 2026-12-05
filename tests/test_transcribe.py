@@ -74,6 +74,17 @@ def test_select_clips():
     assert [c.path for c in select_clips(clips, a)] == ["/c/2026_1204_100000_2F.MP4"]
 
 
+def test_until_a_date_includes_that_day():
+    mk = lambda name: NS(path=f"/c/{name}.MP4", kind="drive", locked=False,
+                         start=store.start_from_stem(name))
+    clips = [mk("2026_1203_235900_1F"), mk("2026_1204_100000_2F"), mk("2026_1205_000000_3F")]
+    a = Namespace(parking=False, locked_only=False, since=None, until="2026-12-04", limit=None)
+    assert [c.path for c in select_clips(clips, a)] == ["/c/2026_1203_235900_1F.MP4",
+                                                         "/c/2026_1204_100000_2F.MP4"]
+    a.until = "2026-12-04T10:00"  # an explicit time is still exclusive
+    assert [c.path for c in select_clips(clips, a)] == ["/c/2026_1203_235900_1F.MP4"]
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 def test_load_audio_from_mp4(tmp_path):
     clip = tmp_path / "clip.MP4"

@@ -15,7 +15,7 @@ from .events import Event
 DEFAULT_KEYWORDS = [
     "watch out", "look out", "oh my god", "oh my gosh", "holy", "what the",
     "jesus", "whoa", "woah", "wow", "crash", "accident", "almost hit", "close call",
-    "idiot", "dude", "are you kidding", "did you see", "look at that", "brake",
+    "idiot", "dude", "are you kidding", "did you see", "look at that", "brake", "braking",
     "damn", "shit", "fuck", "police", "cop",
 ]
 
@@ -25,7 +25,10 @@ def compile_keywords(words: list[str]) -> re.Pattern:
     if not parts:
         # An empty alternation would match at every word boundary.
         return re.compile(r"(?!x)x")
-    return re.compile(r"\b(" + "|".join(re.escape(p) for p in parts) + r")\w*", re.I)
+    # Allow only common word endings ("cops", "crashed", "fucking"), not any
+    # longer word that starts the same way ("cop" must not match "copy").
+    return re.compile(r"\b(" + "|".join(re.escape(p) for p in parts) + r")"
+                      r"(?:s|es|d|ed|ing|in'?|er|ers)?\b", re.I)
 
 
 def load_sidecar(transcripts_dir: str | Path, stem: str) -> dict | None:

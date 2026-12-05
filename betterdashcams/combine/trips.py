@@ -11,11 +11,12 @@ front and rear videos of one trip share the same trip number and start time.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Iterable
 
-from ..clips import Clip
+from ..clips import Clip, sort_recording_order
 
 DEFAULT_GAP_SECONDS = 120.0
 
@@ -56,16 +57,25 @@ class Trip:
 
 
 def group_trips(clips: Iterable[Clip], gap: float = DEFAULT_GAP_SECONDS) -> list[Trip]:
-    clips = sorted(clips, key=lambda c: (c.start, c.seq, c.camera))
+    clips = sort_recording_order(clips)
     trips: list[Trip] = []
     max_gap = timedelta(seconds=gap)
     current: Trip | None = None
     latest_end: datetime | None = None
+    prev: Clip | None = None
     for clip in clips:
+        if prev is not None and latest_end is not None and clip.start < prev.start - timedelta(minutes=5):
+            # The clock went back (daylight saving time ended): move the end of
+            # recording so far back by the whole hour(s) the clock lost before
+            # measuring the gap. A step back of 29 min is a 1 h change plus 31
+            # min of real time, so round up.
+            hours = math.ceil((prev.start - clip.start).total_seconds() / 3600)
+            latest_end -= timedelta(hours=hours)
         if current is None or clip.start - latest_end > max_gap or clip.kind != current.clips[0].kind:
             current = Trip(index=len(trips) + 1)
             trips.append(current)
             latest_end = clip.end
         current.clips.append(clip)
         latest_end = max(latest_end, clip.end)
+        prev = clip
     return trips

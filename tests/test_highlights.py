@@ -128,3 +128,27 @@ def test_keyword_timing_uses_the_matching_word():
 def test_empty_keyword_list_matches_nothing():
     doc = {"segments": [{"start": 0.0, "end": 1.0, "text": "anything at all"}]}
     assert keywords.detect_keywords(doc, keywords.compile_keywords([" ", ""])) == []
+
+
+def test_short_keywords_only_match_word_endings():
+    pat = keywords.compile_keywords(["cop", "crash", "holy"])
+    hits = lambda t: [m.group(1).lower() for m in pat.finditer(t)]
+    assert hits("Cops! It crashed. Holy cow") == ["cop", "crash", "holy"]
+    assert hits("copy that, I can cope, crashpad, holyoke") == []
+
+
+def test_camera_utc_offset_from_gps():
+    # File name says 13:45:00 local; block 1 has the fix for 19:45:01 UTC.
+    track = [gps.parse_block(0, _block(0, valid=False)), gps.parse_block(1, _block(30.0))]
+    off = gps.camera_utc_offset(track, dt.datetime(2026, 12, 4, 13, 45, 0))
+    assert off == dt.timedelta(hours=-6)
+    # Daylight time on the camera clock (14:45 local) gives -5 h.
+    assert gps.camera_utc_offset(track, dt.datetime(2026, 12, 4, 14, 45, 0)) == dt.timedelta(hours=-5)
+    assert gps.camera_utc_offset(track[:1], dt.datetime(2026, 12, 4, 13, 45, 0)) is None
+
+
+def test_creation_time_tag_is_utc_when_offset_known():
+    from betterdashcams.combine.join import creation_time_tag
+    start = dt.datetime(2026, 12, 4, 13, 45, 0)
+    assert creation_time_tag(start, dt.timedelta(hours=-6)) == "2026-12-04T19:45:00Z"
+    assert creation_time_tag(start, None) == "2026-12-04T13:45:00"

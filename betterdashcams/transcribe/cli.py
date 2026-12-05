@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import store
@@ -28,7 +28,7 @@ def add_parser(subparsers) -> None:
     p.add_argument("--parking", action="store_true", help="also transcribe parking-mode clips")
     p.add_argument("--locked-only", action="store_true", help="only locked/event (RO) clips")
     p.add_argument("--since", help="only clips starting at/after this date or time, e.g. 2026-12-04 or 2026-12-04T13:00")
-    p.add_argument("--until", help="only clips starting before this date or time")
+    p.add_argument("--until", help="only clips starting before this time, or on/before this date (a bare date includes that whole day)")
     p.add_argument("--limit", type=int, help="stop after this many clips")
     p.add_argument("--force", action="store_true", help="re-transcribe clips that already have a transcript")
     p.add_argument("--keep-noise", action="store_true", help="keep low-confidence segments Whisper may have imagined")
@@ -42,8 +42,16 @@ def add_parser(subparsers) -> None:
     s.set_defaults(func=run_search)
 
 
-def _parse_when(text: str | None) -> datetime | None:
-    return datetime.fromisoformat(text) if text else None
+def _parse_when(text: str | None, *, end: bool = False) -> datetime | None:
+    """Parse --since/--until. A bare date given to --until (``end=True``)
+    means the end of that day, so ``--until 2026-12-04`` includes the 4th."""
+    if not text:
+        return None
+    text = text.strip()
+    when = datetime.fromisoformat(text)
+    if end and len(text) == 10:  # YYYY-MM-DD, no time part
+        when += timedelta(days=1)
+    return when
 
 
 def _clip_start(clip) -> datetime | None:
@@ -52,7 +60,7 @@ def _clip_start(clip) -> datetime | None:
 
 
 def select_clips(clips, args) -> list:
-    since, until = _parse_when(args.since), _parse_when(args.until)
+    since, until = _parse_when(args.since), _parse_when(args.until, end=True)
     chosen = []
     for c in clips:
         kind = getattr(c, "kind", "drive")

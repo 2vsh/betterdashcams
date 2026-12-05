@@ -111,3 +111,23 @@ def read_track(path: str | os.PathLike) -> list[GpsFix]:
             f.seek(off)
             out.append(parse_block(i, f.read(min(length, 64))))
         return out
+
+
+def camera_utc_offset(track: list[GpsFix], local_start: dt.datetime) -> dt.timedelta | None:
+    """How far the camera's clock (file names) is from UTC, e.g. -6 h.
+
+    Block ``i`` holds the fix for second ``i`` of the video, so the camera's
+    local time of that fix is ``local_start + i`` seconds. The difference to the
+    fix's UTC time is rounded to whole quarter hours (time zones are). Returns
+    None when the clip has no fix with a usable time.
+    """
+    for f in track:
+        if not f.valid or f.utc is None:
+            continue
+        local = local_start + dt.timedelta(seconds=f.index)
+        diff = (local - f.utc.replace(tzinfo=None)).total_seconds()
+        quarters = round(diff / 900)
+        if abs(quarters) > 14 * 4 or abs(diff - quarters * 900) > 120:
+            continue  # implausible zone, or the camera clock is minutes off
+        return dt.timedelta(seconds=quarters * 900)
+    return None

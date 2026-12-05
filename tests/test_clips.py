@@ -1,7 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from betterdashcams.clips import parse_name, scan_card, filter_clips
+from betterdashcams.clips import filter_clips, parse_name, scan_card, sort_recording_order
 from betterdashcams.combine.trips import group_trips
 
 
@@ -60,3 +60,30 @@ def test_clip_in_loop_and_ro_stays_locked(tmp_path):
     clips = scan_card(tmp_path)
     assert len(clips) == 1 and clips[0].locked
     assert clips[0].path.parent.name == "RO"
+
+
+def _c(hhmmss, seq, day="2026_1101"):
+    return parse_name(f"/card/DCIM/Movie/{day}_{hhmmss}_{seq:06d}F.MP4", "/card/DCIM")
+
+
+def test_clock_going_back_keeps_recording_order():
+    # Daylight saving time ends at 02:00 -> 01:00 while driving.
+    clips = [_c("015800", 10), _c("015900", 11), _c("010000", 12), _c("010100", 13),
+             _c("013000", 1, day="2026_1031")]  # the day before: its own trip
+    ordered = sort_recording_order(clips)
+    assert [c.seq for c in ordered] == [1, 10, 11, 12, 13]
+    trips = group_trips(clips, gap=120)
+    assert [[c.seq for c in t.clips] for t in trips] == [[1], [10, 11, 12, 13]]
+
+
+def test_clock_going_back_still_ends_a_trip_after_a_real_stop():
+    # Stop at 01:59 (first pass), drive again at 01:30 (second pass) = 31 min later.
+    clips = [_c("015800", 10), _c("015900", 11), _c("013000", 12)]
+    assert [len(t.clips) for t in group_trips(clips, gap=120)] == [2, 1]
+
+
+def test_mixed_cards_fall_back_to_time_order():
+    # Two cards copied into one folder: the second card's counter restarted.
+    old = [_c("100000", 500, day="2026_1201"), _c("100100", 501, day="2026_1201")]
+    new = [_c("100000", 1, day="2026_1210"), _c("100100", 2, day="2026_1210")]
+    assert [c.seq for c in sort_recording_order(new + old)] == [500, 501, 1, 2]
