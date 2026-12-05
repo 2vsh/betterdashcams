@@ -133,6 +133,10 @@ def test_combine_cli(pristine, tmp_path):
     assert [c["seq"] for c in meta["clips"]] == [100, 101, 102]
     assert [c["offset"] for c in meta["clips"]] == pytest.approx([0, 20, 40], abs=0.2)
     assert [c["locked"] for c in meta["clips"]] == [False, True, False]
+    # The GPS survives combining: in the sidecar and as a GPX track.
+    assert [len(c.get("gps", {}).get("fixes", [])) for c in meta["clips"]] == [17, 20, 20]
+    assert videos[0].with_suffix(".gpx").read_text().count("<trkpt") == 57
+    assert not videos[1].with_suffix(".gpx").exists()       # no fix on trip 2
     # Players show the recording date: the trip start in UTC (camera clock is UTC-6).
     tag = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time",
                           "-of", "csv=p=0", str(videos[0])], capture_output=True, text=True).stdout
@@ -294,7 +298,8 @@ def test_gui_scans_card_and_viewer_shows_events(card, tmp_path, monkeypatch):
         win.ctx.set_card(str(card.root))
         assert wait(lambda: win.ctx.scan is not None)
         assert len(win.ctx.scan.videos) == len(card.clips)
-        combine_page = win.pages[1]
+        from betterdashcams.gui.pages.combine import CombinePage
+        combine_page = next(p for p in win.pages if isinstance(p, CombinePage))
         assert [len(t.clips) for t in combine_page.trips][:3] == [3, 2, 1]
 
         page = next(p for p in win.pages if isinstance(p, ViewerPage))
