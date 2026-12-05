@@ -16,6 +16,9 @@ transcribe = ["faster-whisper>=1.0"]
 # Addons holds Qt Multimedia (video playback in the Trip Viewer).
 gui = ["PySide6-Essentials>=6.6", "PySide6-Addons>=6.6"]
 # NVIDIA GPU transcription: CUDA 12 cuBLAS + cuDNN 9 runtime libraries for CTranslate2.
+# Natural-language event search. On Windows with an NVIDIA card use
+# `bdc search-setup` instead: it installs the CUDA build of torch.
+search = ["torch>=2.4", "torchvision", "transformers>=4.57", "pillow", "numpy", "huggingface_hub"]
 gpu = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"]
 
 [project.scripts]
