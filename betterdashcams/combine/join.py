@@ -27,6 +27,22 @@ class JoinResult:
     duration: float
 
 
+def _probe_all(clips: list[Clip]) -> list:
+    """``probe`` of every clip, in order (an FFmpegError in place of a failure).
+    ffprobe is a separate process taking ~50 ms a clip, so a few run at once:
+    a 300 clip trip went from 15 s to a few seconds."""
+    def one(clip: Clip):
+        try:
+            return probe(clip.path)
+        except FFmpegError as e:
+            return e
+    if len(clips) < 4:
+        return [one(c) for c in clips]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        return list(pool.map(one, clips))
+
+
 def _split_compatible(clips: list[Clip], log) -> tuple[list[list[Clip]], list[tuple[Clip, str]]]:
     """Probe clips and split into runs that share codec parameters.
 
@@ -37,10 +53,9 @@ def _split_compatible(clips: list[Clip], log) -> tuple[list[list[Clip]], list[tu
     runs: list[list[Clip]] = []
     skipped: list[tuple[Clip, str]] = []
     last_sig = None
-    for clip in clips:
-        try:
-            info = probe(clip.path)
-        except FFmpegError as e:
+    for clip, info in zip(clips, _probe_all(clips)):
+        if isinstance(info, FFmpegError):
+            e = info
             skipped.append((clip, str(e)))
             log(f"  skip {clip.path.name}: {e}")
             continue

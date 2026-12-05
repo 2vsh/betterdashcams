@@ -229,12 +229,15 @@ def clean_fixes(fixes: list[Fix]) -> tuple[list[Fix], int]:
         if 0 < i < len(ok) - 1:
             a, b = ok[i - 1], ok[i + 1]
             if b.t - a.t <= 2 * STEP_S:
+                # Short-circuit: almost every fix is near its neighbour, so
+                # one distance usually settles it (this loop was most of the
+                # stats page's time).
                 da = haversine_m(a.lat, a.lon, f.lat, f.lon)
-                db = haversine_m(f.lat, f.lon, b.lat, b.lon)
-                dab = haversine_m(a.lat, a.lon, b.lat, b.lon)
-                if min(da, db) > SPIKE_M and dab < min(da, db) / 2:
-                    dropped += 1
-                    continue
+                if da > SPIKE_M:
+                    db = haversine_m(f.lat, f.lon, b.lat, b.lon)
+                    if db > SPIKE_M and haversine_m(a.lat, a.lon, b.lat, b.lon) < min(da, db) / 2:
+                        dropped += 1
+                        continue
         keep.append(f)
 
     # Impossible jumps: drop the later fix until the track is plausible again.

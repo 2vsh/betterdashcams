@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS history (
     data TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS results_kind ON results(kind);
 """
 
 
@@ -188,6 +189,7 @@ class Library:
         self.root = Path(root)
         self.meta = self.root / ".bdc"
         self.db_path = self.meta / "library.db"
+        self._ready = False  # schema created by this process (see db())
 
     # folders other features write to
     @property
@@ -223,14 +225,26 @@ class Library:
     @contextmanager
     def db(self) -> Iterator[sqlite3.Connection]:
         """A short-lived connection; commits on success. Safe from any thread."""
-        self.meta.mkdir(parents=True, exist_ok=True)
+        setup = not self._ready or not self.db_path.exists()
+        if setup:
+            self.meta.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(self.db_path, timeout=30)
         con.row_factory = sqlite3.Row
         try:
-            con.execute("PRAGMA journal_mode=WAL")
-            con.execute("PRAGMA synchronous=FULL")
-            con.executescript(_SCHEMA)
-            con.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+            # WAL mode is stored in the file, so only the first connection of
+            # a process sets it up; doing it (and the schema) on every one cost
+            # about 2 ms per call, and imports call this several times a clip.
+            # NORMAL is the usual pairing with WAL: a power cut can lose the
+            # last commits but never corrupts the database, and a lost record
+            # shows up as "already in the library, will hash-check" next time.
+            con.execute("PRAGMA synchronous=NORMAL")
+            if setup:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.executescript(_SCHEMA)
+                con.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)",
+                            (str(SCHEMA_VERSION),))
+                con.commit()
+                self._ready = True
             yield con
             con.commit()
         finally:
@@ -251,6 +265,11 @@ class Library:
         with self.db() as con:
             r = con.execute("SELECT * FROM clips WHERE id=?", (clip_id(cid_or_name),)).fetchone()
         return self._row(r) if r else None
+
+    def by_id(self, photos: bool = True) -> dict[str, LibClip]:
+        """Every imported file keyed by clip ID, in one query (use instead of
+        ``get`` in a loop over a card)."""
+        return {c.id: c for c in self.clips(photos=photos)}
 
     def clips(self, *, kind: str | None = None, since: datetime | None = None,
               until: datetime | None = None, photos: bool = False) -> list[LibClip]:
@@ -288,18 +307,14 @@ class Library:
 
     # ---------------------------------------------------------------- GPS & duration
     def index_clip(self, cid: str) -> LibClip | None:
-        """Read duration (ffprobe) and the GPS track from the library copy and
-        store them. Safe to call again; a clip without GPS stores 0 points."""
+        """Read duration and the GPS track from the library copy and store
+        them. Safe to call again; a clip without GPS stores 0 points."""
         c = self.get(cid)
         if c is None or c.is_photo:
             return c
         duration, offset = c.duration, c.utc_offset_hours
         if duration is None:
-            try:
-                from .ffmpeg import probe
-                duration = probe(c.path).duration
-            except Exception:
-                duration = None
+            duration = clip_duration(c.path)
         points = []
         try:
             from .highlights.gps import camera_utc_offset, read_track
@@ -317,7 +332,8 @@ class Library:
             con.executemany("INSERT OR REPLACE INTO gps VALUES (?,?,?,?,?,?,?)", points)
             con.execute("UPDATE clips SET duration=?, utc_offset_hours=?, gps_points=? WHERE id=?",
                         (duration, offset, len(points), cid))
-        return self.get(cid)
+        c.duration, c.utc_offset_hours, c.gps_points = duration, offset, len(points)
+        return c
 
     def unindexed(self) -> list[LibClip]:
         return [c for c in self.clips() if c.gps_points is None]
@@ -330,14 +346,47 @@ class Library:
                                (clip_id(cid),)).fetchall()
         return [GpsPoint(**dict(r)) for r in rows]
 
+    def gps_many(self, ids: list[str] | None = None) -> dict[str, list[GpsPoint]]:
+        """GPS of many clips in one connection: ``{clip_id: points by t}``.
+        ``None`` reads every clip. Clips without points are left out."""
+        out: dict[str, list[GpsPoint]] = {}
+        if not self.exists:
+            return out
+        with self.db() as con:
+            if ids is None:
+                parts = [None]
+            else:
+                ids = [clip_id(i) for i in ids]
+                parts = [ids[k:k + 500] for k in range(0, len(ids), 500)]
+            for part in parts:
+                q = "SELECT * FROM gps"
+                if part is not None:
+                    q += f" WHERE clip_id IN ({','.join('?' * len(part))})"
+                for r in con.execute(q + " ORDER BY clip_id, t", part or ()):
+                    out.setdefault(r["clip_id"], []).append(GpsPoint(*r))
+        return out
+
     def track(self, since: datetime | None = None, until: datetime | None = None,
               kind: str | None = None) -> list[GpsPoint]:
         """GPS points of every clip starting in [since, until), in recording order."""
-        out = []
-        for c in self.clips(kind=kind, since=since, until=until):
-            if c.gps_points:
-                out.extend(self.gps(c.id))
-        return out
+        q, args = ("SELECT g.* FROM gps g JOIN clips c ON c.id = g.clip_id"
+                   " WHERE c.gps_points > 0"), []
+        if kind:
+            q += " AND c.kind=?"
+            args.append(kind)
+        else:
+            q += " AND c.kind!='photo'"
+        if since:
+            q += " AND c.start>=?"
+            args.append(since.isoformat())
+        if until:
+            q += " AND c.start<?"
+            args.append(until.isoformat())
+        if not self.exists:
+            return []
+        with self.db() as con:
+            rows = con.execute(q + " ORDER BY c.start, c.seq, g.t", args).fetchall()
+        return [GpsPoint(*r) for r in rows]
 
     # ---------------------------------------------------------------- results
     def put_result(self, cid: str, kind: str, data: Any) -> None:
@@ -372,6 +421,20 @@ class Library:
         with self.db() as con:
             rows = con.execute("SELECT data FROM history ORDER BY n").fetchall()
         return [json.loads(r["data"]) for r in rows]
+
+
+def clip_duration(path: str | os.PathLike) -> float | None:
+    """Seconds, from the MP4 header (a few KB read) or ffprobe when that fails.
+    ffprobe costs about 50 ms a clip, which added minutes to big imports."""
+    from .viewer.timeline import mp4_duration
+    d = mp4_duration(path)
+    if d:
+        return d
+    try:
+        from .ffmpeg import probe
+        return probe(path).duration
+    except Exception:
+        return None
 
 
 def _now() -> str:

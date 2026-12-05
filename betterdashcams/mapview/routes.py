@@ -213,6 +213,7 @@ class LibraryGpsSource:
         self.lib = library
         self.fallback = fallback or CachedGpsReader()
         self._clips: dict | None = None
+        self._points: dict | None = None
         self.hits = 0
 
     @property
@@ -233,7 +234,13 @@ class LibraryGpsSource:
         if lc is None or lc.gps_points is None:
             return self.fallback.get(clip, brake_g)
         self.hits += 1
-        pts = self.lib.gps(lc.id) if lc.gps_points else []
+        if self._points is None:
+            # All GPS in one query: one query per clip took ~0.5 s per 1,000 clips.
+            try:
+                self._points = self.lib.gps_many()
+            except Exception:
+                self._points = {}
+        pts = self._points.get(lc.id, []) if lc.gps_points else []
         dur = lc.duration or clip.duration or DEFAULT_CLIP_SECONDS
         fixes = [[int(round(p.t)), p.lat, p.lon, p.speed_kmh] for p in pts]
         brakes = []
