@@ -50,3 +50,13 @@ def test_scan_and_trips(tmp_path):
     assert len(trips[0].clips_for("F")) == 3
     parking = group_trips(filter_clips(clips, kinds=["parking"]))
     assert len(parking) == 1 and parking[0].kind == "parking"
+
+
+def test_clip_in_loop_and_ro_stays_locked(tmp_path):
+    # The loop folder is walked before RO; the RO copy's lock must not be lost.
+    movie = tmp_path / "DCIM" / "Movie"
+    touch(movie / "2026_1204_100000_000001F.MP4")
+    touch(movie / "RO" / "2026_1204_100000_000001F.MP4")
+    clips = scan_card(tmp_path)
+    assert len(clips) == 1 and clips[0].locked
+    assert clips[0].path.parent.name == "RO"

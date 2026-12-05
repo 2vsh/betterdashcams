@@ -57,7 +57,7 @@ def _keyword_list(arg: str | None) -> list[str]:
     if not arg:
         return DEFAULT_KEYWORDS
     if arg.startswith("@"):
-        return [l.strip() for l in Path(arg[1:]).read_text().splitlines() if l.strip()]
+        return [l.strip() for l in Path(arg[1:]).read_text(encoding="utf-8-sig").splitlines() if l.strip()]
     return [w for w in (x.strip() for x in arg.split(",")) if w]
 
 
@@ -114,7 +114,8 @@ def run(args) -> int:
         name = f"{m.start:%Y-%m-%d_%H%M%S}_{label}{'_parked' if m.parking else ''}.mp4"
         rec["video"] = None
         if not args.no_cut:
-            pieces = cutter.pieces_for(start, end, timeline)
+            cam = getattr(m.events[0].clip, "camera", None)
+            pieces = cutter.pieces_for(start, end, timeline, anchor=m.start, camera=cam)
             if pieces and cutter.cut(pieces, out / name, reencode=args.reencode):
                 rec["video"] = name
         records.append(rec)

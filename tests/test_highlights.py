@@ -91,3 +91,40 @@ def test_pieces_span_clip_boundary_and_stop_at_gaps():
     far = _clip(t0 + dt.timedelta(seconds=600), seq=3)
     p = cut.pieces_for(t0 + dt.timedelta(seconds=50), t0 + dt.timedelta(seconds=70), [a, b, far])
     assert [(x[0].seq, x[1], x[2]) for x in p] == [(1, 50.0, 60.0), (2, 0.0, 10.0)]
+
+
+def test_pieces_pick_the_run_holding_the_moment_not_the_one_before_a_gap():
+    # Previous trip ends 5 s before the next one starts; a moment 3 s into the
+    # new trip with 10 s of lead-in must show the new trip, not the old tail.
+    t0 = dt.datetime(2026, 12, 4, 13, 0, 0)
+    old = _clip(t0, seq=1)                                   # 13:00:00-13:01:00
+    new = _clip(t0 + dt.timedelta(seconds=65), seq=2)        # 13:01:05-13:02:05
+    moment = t0 + dt.timedelta(seconds=68)
+    p = cut.pieces_for(moment - dt.timedelta(seconds=10), moment + dt.timedelta(seconds=10),
+                       [old, new], anchor=moment)
+    assert [(x[0].seq, x[1], x[2]) for x in p] == [(2, 0.0, 13.0)]
+
+
+def test_pieces_only_use_the_moments_camera():
+    t0 = dt.datetime(2026, 12, 4, 13, 0, 0)
+    front = _clip(t0, seq=1)
+    rear = Clip(Path("/x/1R.MP4"), t0, 1, "R", False, False, False, 60.0)
+    p = cut.pieces_for(t0 + dt.timedelta(seconds=10), t0 + dt.timedelta(seconds=20),
+                       [front, rear], camera="F")
+    assert [x[0].camera for x in p] == ["F"]
+
+
+def test_keyword_timing_uses_the_matching_word():
+    # "what" appears twice; the match is the second one.
+    doc = {"segments": [{"start": 0.0, "end": 5.0, "text": "So what now? Oh what the hell",
+                         "words": [{"start": 0.1, "word": " So"}, {"start": 0.4, "word": " what"},
+                                   {"start": 0.8, "word": " now?"}, {"start": 2.0, "word": " Oh"},
+                                   {"start": 2.4, "word": " what"}, {"start": 2.7, "word": " the"},
+                                   {"start": 2.9, "word": " hell"}]}]}
+    ev = keywords.detect_keywords(doc, keywords.compile_keywords(["what the", "oh my god"]))
+    assert [(e.extra["keyword"], e.offset) for e in ev] == [("what the", 2.4)]
+
+
+def test_empty_keyword_list_matches_nothing():
+    doc = {"segments": [{"start": 0.0, "end": 1.0, "text": "anything at all"}]}
+    assert keywords.detect_keywords(doc, keywords.compile_keywords([" ", ""])) == []
