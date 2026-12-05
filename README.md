@@ -336,7 +336,7 @@ guesses; tune them on real footage.
 
 ## Incident report
 
-![An incident report: stills, route map, speed graph and what was said](docs/screenshots/report.png)
+![The first two pages of an incident report: the facts and a still, then the route and speed around the moment](docs/screenshots/report.png)
 
 For insurance or the police: one click gathers everything about a moment. In
 the **Trip Viewer**, move to the moment and press **Incident report**. It
@@ -493,7 +493,9 @@ packaging/        PyInstaller build of the Mac .app and Windows .exe
 ### Screenshots
 
 `python tools/screenshots.py` renders the app offscreen on a generated demo
-card and writes `docs/screenshots/*.png`. On a headless Linux box it needs
+card and writes `docs/screenshots/*.png`. All footage in them is generated.
+The Event Search shot uses placeholder embeddings and hand-made results
+(PyTorch isn't needed to render it), and the Map has tiles off. On a headless Linux box it needs
 `libegl1 libgl1 libxkbcommon0 libfontconfig1`.
 
 ### Building the app

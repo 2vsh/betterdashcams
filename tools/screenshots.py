@@ -305,8 +305,18 @@ def report_shot(paths: dict, library: Path, work: Path, out: Path) -> None:
                         "--title", "Car pulled out (demo footage)"],
                        check=True, cwd=ROOT, stdout=subprocess.DEVNULL)
     pdf = next(rdir.rglob("*.pdf"))
-    subprocess.run(["pdftoppm", "-png", "-r", "110", "-f", "1", "-l", "1", "-singlefile",
-                    str(pdf), str(out / "report")], check=True)
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as td:  # pages 1 and 2 side by side
+        subprocess.run(["pdftoppm", "-png", "-r", "80", "-f", "1", "-l", "2", str(pdf),
+                        f"{td}/p"], check=True)
+        pages = [Image.open(p) for p in sorted(Path(td).glob("p*.png"))]
+        sheet = Image.new("RGB", (sum(p.width for p in pages) + 20 * (len(pages) + 1),
+                                  max(p.height for p in pages) + 40), (200, 200, 200))
+        x = 20
+        for p in pages:
+            sheet.paste(p, (x, 20))
+            x += p.width + 20
+        sheet.save(out / "report.png")
     print("wrote", out / "report.png")
 
 
