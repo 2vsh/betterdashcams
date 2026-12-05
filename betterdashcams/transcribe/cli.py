@@ -96,7 +96,13 @@ def run(args) -> int:
             word_timestamps=not args.no_words,
             keep_noise=args.keep_noise,
         )
-        print(f"loading Whisper model '{settings.model}' (first run downloads it)...", file=sys.stderr)
+        from .engine import MODEL_SIZES, model_is_cached
+        if model_is_cached(settings.model) is False:
+            size = MODEL_SIZES.get(settings.model, "")
+            print(f"downloading Whisper model '{settings.model}'"
+                  f"{f' (about {size})' if size else ''}. This happens once and can take "
+                  "several minutes; progress follows.", file=sys.stderr, flush=True)
+        print(f"loading Whisper model '{settings.model}'...", file=sys.stderr, flush=True)
         model = load_model(settings)
         t0 = time.monotonic()
         failed = 0

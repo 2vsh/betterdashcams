@@ -95,8 +95,12 @@ The card is only read. `bdc combine` refuses to write inside it.
   skipped and listed in the sidecar. If codec settings change mid-trip the
   output is split into `_part1`, `_part2`, ...
 
-Note: the camera's per-second GPS data lives inside each source clip and is not
-carried into the joined file. Use the sidecar offsets to map back to it.
+* The camera's per-second GPS track is not part of the joined video, so it is
+  saved next to it: per clip in the `.json` sidecar (the Trip Viewer uses it
+  after the card has looped over the originals) and as a `.gpx` track for
+  maps and other apps.
+* `--faststart` puts the MP4 index at the front for web streaming. It is off by
+  default because it writes each (multi-GB) file a second time.
 
 ## Highlights
 

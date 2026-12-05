@@ -167,3 +167,18 @@ def test_highlights_since_until_limit_clips(tmp_path, capsys):
     assert rc == 0
     err = capsys.readouterr().err
     assert "[1/1] scanning 2026_1204_165510_000002F.MP4" in err
+
+
+def test_cut_failure_is_reported_and_leaves_no_file(tmp_path):
+    import shutil
+    import pytest
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    bad = tmp_path / "2026_1204_100000_000001F.MP4"
+    bad.write_bytes(b"\0" * 4096)  # truncated clip
+    clip = Clip(bad, dt.datetime(2026, 12, 4, 10), 1, "F", False, False, False, 60.0)
+    logged = []
+    dest = tmp_path / "out" / "moment.mp4"
+    assert cut.cut([(clip, 1.0, 5.0)], dest, log=logged.append) is False
+    assert not dest.exists() and not dest.with_suffix(".partial.mp4").exists()
+    assert logged and "cut failed for moment.mp4" in logged[0]

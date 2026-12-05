@@ -88,7 +88,7 @@ def test_main_window_scans_card(app, tmp_path):
     combine_page._combine(selected=True, dry=True)
     job = win.ctx.jobs.jobs[-1]
     assert job.args[:2] == ["combine", str(card)]
-    assert "--dry-run" in job.args and job.args[job.args.index("--trip") + 1] == "1"
+    assert "--dry-run" in job.args and job.args[job.args.index("--trip") + 1] == combine_page.trips[0].label
     assert wait(app, lambda: job.finished is not None)
     win.close()
 
