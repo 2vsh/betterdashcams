@@ -33,10 +33,12 @@ def test_setup_puts_bundled_ffmpeg_first(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "bundle"), raising=False)
     monkeypatch.setenv("BDC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("PATH", "/usr/bin")
-    monkeypatch.setattr(sys, "path", list(sys.path))
+    zipped = str(tmp_path / "bundle" / "base_library.zip")
+    monkeypatch.setattr(sys, "path", [zipped, str(tmp_path / "bundle")])
     runtime.setup()
     assert os.environ["PATH"].split(os.pathsep)[0] == str(tmp_path / "bundle" / "ffmpeg")
-    assert sys.path[-1] == str(runtime.extras_dir())
+    # Pip-installed extras win over partial copies in the bundle, not over the stdlib core.
+    assert sys.path == [zipped, str(runtime.extras_dir()), str(tmp_path / "bundle")]
     assert runtime.extras_dir().is_dir()
 
 

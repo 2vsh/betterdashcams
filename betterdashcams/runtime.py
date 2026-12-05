@@ -97,8 +97,13 @@ def setup() -> None:
         except OSError:
             pass
         if str(ex) not in sys.path:
-            # After the bundled modules, so the app's own copies win.
-            sys.path.append(str(ex))
+            # Before the bundle's own modules: PyInstaller ships only the parts
+            # of a package our code imports (e.g. a jinja2 without jinja2.meta),
+            # and such a partial copy must not hide the complete one pip
+            # installed. Still after base_library.zip / lib-dynload (stdlib core).
+            b = str(bundle_dir())
+            at = sys.path.index(b) if b in sys.path else len(sys.path)
+            sys.path.insert(at, str(ex))
         # Hugging Face, Whisper and friends print progress bars to stderr; in
         # the windowed app that may be None, which crashes tqdm.
         for name in ("stdout", "stderr"):
