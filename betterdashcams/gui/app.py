@@ -102,6 +102,10 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _=False, i=i: self.nav.setCurrentRow(i))
             self.addAction(act)
 
+        help_act = QAction("Help for this page", self, shortcut=QKeySequence(Qt.Key_F1))
+        help_act.triggered.connect(self.show_help)
+        self.addAction(help_act)
+
         self.nav.setCurrentRow(int(self.ctx.settings.value("ui/page", 0)) % len(self.pages))
         if self.ctx.card:
             QTimer.singleShot(0, self.ctx.rescan)
@@ -123,6 +127,12 @@ class MainWindow(QMainWindow):
             if page.title == title:
                 self.nav.setCurrentRow(i)
                 return
+
+    def show_help(self) -> None:
+        """F1: the Help topic for the page on screen (Help itself: stay)."""
+        page = self.stack.currentWidget()
+        if getattr(page, "title", "") != "Help":
+            self.ctx.show_help(getattr(page, "title", ""))
 
     def _show_page(self, i: int) -> None:
         if i < 0:
