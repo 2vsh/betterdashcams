@@ -92,12 +92,25 @@ def output_name(trip: Trip, camera: str, part: int | None = None) -> str:
     return f"trip_{trip.label}{kind}_{camera}{suffix}.mp4"
 
 
+def _stale(out: Path, run: list[Clip]) -> bool:
+    """True if ``out``'s sidecar lists other clips than ``run`` (the trip grew
+    after more footage was imported). Compared by file name, so a library on
+    another drive letter still matches."""
+    try:
+        doc = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
+        had = [Path(c["file"]).name for c in doc.get("clips", [])]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False  # no sidecar: can't tell, leave it alone
+    return had != [c.path.name for c in run]
+
+
 def join_trip(
     trip: Trip,
     camera: str,
     out_dir: str | os.PathLike,
     *,
     overwrite: bool = False,
+    update: bool = False,
     log: Callable[[str], None] = print,
 ) -> list[JoinResult]:
     """Join one camera's clips of ``trip`` into ``out_dir``.
@@ -115,8 +128,10 @@ def join_trip(
         name = output_name(trip, camera, i if len(runs) > 1 else None)
         out = out_dir / name
         if out.exists() and not overwrite:
-            log(f"  exists, skipping: {out} (use --overwrite)")
-            continue
+            if not (update and _stale(out, run)):
+                log(f"  exists, skipping: {out} (use --overwrite)")
+                continue
+            log(f"  {out.name} is missing newer clips, joining again")
         tmp_out = out.with_suffix(".partial.mp4")
         utc_offset = _utc_offset(run)
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
