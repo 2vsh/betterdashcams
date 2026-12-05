@@ -7,6 +7,7 @@ from __future__ import annotations
 import colorsys
 import math
 from dataclasses import dataclass
+from datetime import timedelta
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPainterPath, QPen
@@ -346,6 +347,8 @@ class MapCanvas(QWidget):
                 path.lineTo(sp + QPointF(-r - 1.5, 0))
                 path.closeSubpath()
                 p.drawPath(path)
+            elif ev.lane == "locked":  # square, so it doesn't read as a hard brake
+                p.drawRect(QRectF(sp.x() - r, sp.y() - r, 2 * r, 2 * r))
             else:
                 p.drawEllipse(sp, r, r)
         p.setBrush(Qt.NoBrush)
@@ -429,8 +432,7 @@ class MapCanvas(QWidget):
     def describe(self, pick: Pick) -> str:
         r = pick.route
         clip = r.clips[pick.clip]
-        when = clip.start.timestamp() + pick.into
-        from datetime import datetime
+        when = clip.start + timedelta(seconds=pick.into)
         lines = [f"<b>Trip #{r.index}</b> {r.start:%a %Y-%m-%d %H:%M} · {r.distance_km:.1f} km"]
         if pick.event:
             ev = pick.event
@@ -438,7 +440,7 @@ class MapCanvas(QWidget):
                          f"{LANE_LABELS.get(ev.lane, ev.lane)}</b>: {ev.label}")
             if ev.detail and ev.detail != ev.label:
                 lines.append(ev.detail[:160])
-        lines.append(f"{datetime.fromtimestamp(when):%H:%M:%S} · {clip.path.name} @ {pick.into:.0f} s")
+        lines.append(f"{when:%H:%M:%S} · {clip.path.name} @ {pick.into:.0f} s")
         if pick.point and pick.point.kmh is not None:
             lines.append(f"{pick.point.kmh:.0f} km/h ({pick.point.kmh / 1.609:.0f} mph)")
         lines.append("<span style='color:gray'>double-click: open in Trip Viewer</span>")

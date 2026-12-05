@@ -95,7 +95,8 @@ def cmd_combine(args) -> int:
                   f"{out_dir / output_name(t, cam)}")
             if args.dry_run:
                 continue
-            for r in join_trip(t, cam, out_dir, overwrite=args.overwrite):
+            for r in join_trip(t, cam, out_dir, overwrite=args.overwrite,
+                                  update=getattr(args, "update", False)):
                 total += 1
                 note = f", skipped {len(r.skipped)} broken" if r.skipped else ""
                 print(f"  wrote {r.output.name} ({_fmt_dur(r.duration)}{note})")
@@ -113,5 +114,8 @@ def add_parser(subparsers) -> None:
     _add_common(p)
     p.add_argument("-o", "--output", required=True, help="folder for the joined videos")
     p.add_argument("--overwrite", action="store_true", help="replace existing outputs")
+    p.add_argument("--update", action="store_true",
+                   help="re-join a trip whose existing output is missing clips added since "
+                        "(e.g. after importing more footage); leave complete ones alone")
     p.add_argument("-n", "--dry-run", action="store_true", help="show the plan, write nothing")
     p.set_defaults(func=cmd_combine)

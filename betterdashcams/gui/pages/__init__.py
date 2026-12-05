@@ -7,6 +7,7 @@ To add a feature: write ``pages/<feature>.py`` with a ``Page`` subclass (see
 from .card import CardPage
 from .combine import CombinePage
 from .map import MapPage
+from .search import SearchPage
 from .transcribe import TranscribePage
 from .viewer import ViewerPage
 
@@ -15,5 +16,6 @@ PAGES = [
     CombinePage,
     TranscribePage,
     ViewerPage,
+    SearchPage,
     MapPage,
 ]

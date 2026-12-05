@@ -2,11 +2,12 @@
 to pin on the map.
 
 Where a clip's GPS comes from is behind one small interface, ``GpsSource``
-(``get(clip, brake_g) -> dict``). The shared clip library (auto-import) is
-meant to own GPS per clip; once it lands, an adapter over it replaces the
-interim ``CachedGpsReader`` here. That reader parses each clip once and keeps
-the result in ``<cache>/gps_index.json`` keyed by file name and size, so it
-still hits when the card mounts at another drive letter.
+(``get(clip, brake_g) -> dict``). ``LibraryGpsSource`` reads the shared footage
+library's GPS table (``betterdashcams.library``, filled by ``bdc import``),
+keyed by the stable clip ID, so a clip that's been imported is never parsed
+again. Clips not in the library yet (still only on the card) fall back to
+``CachedGpsReader``, which parses the file once and keeps the result in
+``<cache>/gps_index.json`` keyed by file name and size.
 
 Trip times line up with the Trip Viewer's (raw clips laid end to end, each
 clip as long as its mp4 says), and every point and event also records its
@@ -205,6 +206,52 @@ class CachedGpsReader:
             pass  # a cache; next run just reads the clips again
 
 
+class LibraryGpsSource:
+    """GpsSource over the footage library; unknown or unindexed clips go to ``fallback``."""
+
+    def __init__(self, library, fallback: GpsSource | None = None):
+        self.lib = library
+        self.fallback = fallback or CachedGpsReader()
+        self._clips: dict | None = None
+        self.hits = 0
+
+    @property
+    def misses(self) -> int:
+        return getattr(self.fallback, "misses", 0)
+
+    def _known(self) -> dict:
+        if self._clips is None:
+            try:
+                self._clips = {c.id: c for c in self.lib.clips()}
+            except Exception:  # a broken or locked database must not break the map
+                self._clips = {}
+        return self._clips
+
+    def get(self, clip: Clip, brake_g: float = 0.35) -> dict:
+        from ..library import clip_id
+        lc = self._known().get(clip_id(clip.path.name))
+        if lc is None or lc.gps_points is None:
+            return self.fallback.get(clip, brake_g)
+        self.hits += 1
+        pts = self.lib.gps(lc.id) if lc.gps_points else []
+        dur = lc.duration or clip.duration or DEFAULT_CLIP_SECONDS
+        fixes = [[int(round(p.t)), p.lat, p.lon, p.speed_kmh] for p in pts]
+        brakes = []
+        if fixes:
+            # Rebuild a per-second track (gaps = no fix) for the braking detector.
+            track = [gps.GpsFix(i, None, False, None, None, None, None)
+                     for i in range(fixes[-1][0] + 1)]
+            for i, lat, lon, kmh in fixes:
+                if 0 <= i < len(track):
+                    track[i] = gps.GpsFix(i, None, True, lat, lon, kmh, None)
+            brakes = [[round(e.offset, 1), round(e.extra.get("g", 0.0), 2), e.detail,
+                       round(e.score, 2)] for e in braking.detect_braking(track, brake_g)]
+        return {"dur": dur, "fix": fixes, "brake": brakes, "brake_g": brake_g}
+
+    def save(self) -> None:
+        self.fallback.save()
+
+
 # ------------------------------------------------------------------ building
 
 ProgressFn = Callable[[int, int, str], None]
@@ -385,15 +432,14 @@ def _pin_moment(m: dict, by_stem: dict, routes: list[TripRoute]) -> None:
 
 
 def _pin_external(it: dict, by_stem: dict, routes: list[TripRoute]) -> None:
-    from ..viewer.markers import LANES
     loc = _locate(by_stem, routes, it.get("source"), it.get("offset") or 0.0, it.get("time"))
     if loc is None:
         return
     route, ci, into = loc
     kind = it.get("kind")
-    lane = kind if kind in LANES and kind not in ("gap", "speech") else "search"
+    lane = kind if kind in ("moment", "brake", "locked") else "search"
     _pin(route, ci, into, lane, str(it.get("label") or kind or "marker"),
          str(it.get("note") or ""), float(it.get("score") or 0.0))
 
 
-__all__ = ["CachedGpsReader", "GpsSource", "MapEvent", "RoutePoint", "TripRoute", "build_routes"]
+__all__ = ["CachedGpsReader", "GpsSource", "LibraryGpsSource", "MapEvent", "RoutePoint", "TripRoute", "build_routes"]

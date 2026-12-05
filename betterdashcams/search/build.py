@@ -1,0 +1,115 @@
+"""Build the search index: sample frames, embed them, store them (``bdc index``)."""
+
+from __future__ import annotations
+
+import math
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import frames as fr
+from .index import clip_key, combined_sidecar, gps_info, needs_index, write_entry
+
+
+@dataclass
+class Item:
+    """One video to index."""
+
+    path: Path
+    stem: str
+    meta: dict  # source, start, kind, locked, camera, clips (combined videos), ...
+
+
+def items_from_clips(clips) -> list[Item]:
+    out = []
+    for c in clips:
+        out.append(Item(Path(c.path), clip_key(c.path), {
+            "source": str(c.path), "start": c.start.isoformat(timespec="seconds"),
+            "kind": c.kind, "locked": c.locked, "camera": c.camera, "seq": c.seq,
+        }))
+    return out
+
+
+def item_from_video(path: str | Path) -> Item:
+    """A combined trip video (uses its `bdc combine` sidecar) or any other video file."""
+    path = Path(path)
+    side = combined_sidecar(path)
+    meta = {"source": str(path), "kind": "combined" if side else "video", "locked": False}
+    if side:
+        meta.update(start=side.get("start"), camera=side.get("camera"), trip=side.get("trip"),
+                    locked=any(c.get("locked") for c in side["clips"]),
+                    clips=[{k: c.get(k) for k in ("file", "seq", "start", "offset", "duration", "locked")}
+                           for c in side["clips"]])
+    else:
+        from ..clips import parse_name
+        clip = parse_name(path)
+        if clip:
+            meta.update(start=clip.start.isoformat(timespec="seconds"), kind=clip.kind,
+                        camera=clip.camera, seq=clip.seq)
+    return Item(path, clip_key(path), meta)
+
+
+def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1.0,
+          fast: bool = True, force: bool = False, batch: int = 32,
+          log: Callable[[str], None] = print) -> dict:
+    """Index ``items`` that aren't indexed yet with this model and step. Returns counts."""
+    index_dir = Path(index_dir)
+    todo = [it for it in items if force or needs_index(index_dir, it.stem, embedder.model_id, step)]
+    log(f"{len(items)} videos selected, {len(items) - len(todo)} already indexed, {len(todo)} to do")
+    counts = {"done": 0, "failed": 0, "frames": 0, "skipped": len(items) - len(todo)}
+    if not todo:
+        return counts
+
+    def decode(it: Item):
+        t0 = time.monotonic()
+        f = fr.sample(it.path, step, fast=fast)
+        thumbs = [fr.jpeg(im) for im in f.images]
+        return f, thumbs, time.monotonic() - t0
+
+    t_start = time.monotonic()
+    video_secs = 0.0
+    # Decode the next video while the model embeds the current one.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(decode, todo[0])]
+        for i, it in enumerate(todo, 1):
+            if i < len(todo):
+                futures.append(pool.submit(decode, todo[i]))
+            try:
+                f, thumbs, dec_s = futures[i - 1].result()
+                futures[i - 1] = None  # free the frames
+                if not f.images:
+                    raise RuntimeError("no frames decoded (empty or broken file)")
+                t1 = time.monotonic()
+                embs = []
+                for b in range(0, len(f.images), batch):
+                    embs.append(embedder.images(f.images[b:b + batch]))
+                import numpy as np
+                emb = np.concatenate(embs)
+                emb_s = time.monotonic() - t1
+                duration = f.times[-1] + step
+                try:
+                    from ..ffmpeg import probe
+                    duration = probe(it.path).duration
+                except Exception:
+                    pass
+                speed_s, braking = gps_info(it.path, int(math.ceil(duration)) + 1)
+                speed = [speed_s[int(t)] if int(t) < len(speed_s) else float("nan") for t in f.times]
+                write_entry(index_dir, it.stem, {
+                    **it.meta, "model": embedder.model_id, "step": step, "mode": f.mode,
+                    "duration": round(duration, 3), "braking": braking,
+                }, times=f.times, emb=emb, speed=speed, thumbs=thumbs)
+            except Exception as e:  # one bad clip must not stop a whole card
+                counts["failed"] += 1
+                log(f"[{i}/{len(todo)}] {it.stem}: FAILED {e}")
+                continue
+            counts["done"] += 1
+            counts["frames"] += len(f.times)
+            video_secs += duration
+            elapsed = time.monotonic() - t_start
+            eta = elapsed / i * (len(todo) - i)
+            log(f"[{i}/{len(todo)}] {it.stem}  {len(f.times)} frames ({f.mode}) "
+                f"decode {dec_s:.1f}s embed {emb_s:.1f}s  "
+                f"{video_secs / max(elapsed, 1e-6):.0f}x realtime  eta {eta / 60:.0f} min")
+    return counts

@@ -133,9 +133,30 @@ def test_filters_and_places(tmp_path, cache):
     assert Place.from_dict(home.to_dict()) == home
 
 
+def test_routes_from_library(tmp_path, cache):
+    """Imported clips come from the library's GPS table (no re-parse); card-only clips
+    fall back to reading the file."""
+    from betterdashcams.importer import core
+    from betterdashcams.mapview.routes import LibraryGpsSource
+    card = make_card(tmp_path / "card")
+    lib = core.Library(tmp_path / "lib")
+    core.run_import(core.plan_import(card, lib, reserve_gb=0), log=lambda s: None)
+    lib = core.Library(lib.root)
+    assert lib.get("2026_1204_170000_000110F").gps_points == 60
+    late = card / "DCIM/Movie/2026_1212_090000_000300F.MP4"  # not imported yet
+    gps_clip(late, drive(41.5, -88.0, 0.005, 0.0))
+    clips = [lc.as_clip() for lc in lib.clips()] + [c for c in scan_card(card) if c.path == late]
+    src = LibraryGpsSource(lib)
+    routes = build_routes(clips, source=src)
+    assert [len(r.points) for r in routes] == [120, 60, 60, 60]
+    assert src.hits == 5 and src.misses == 1
+    assert [e.lane for e in routes[1].events] == ["brake"]  # braking found from library GPS
+    assert routes[0].clips[0].path.is_relative_to(lib.root)
+
+
 # ---------------------------------------------------------------- GUI
 
-QtWidgets = pytest.importorskip("PySide6.QtWidgets") if os.environ.get("QT_QPA_PLATFORM") or True else None
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 
 @pytest.fixture(scope="module")
@@ -159,10 +180,10 @@ def wait(app, cond, timeout=20):
     return cond()
 
 
-def test_map_page_filters_and_opens_viewer(app, tmp_path, cache):
+def test_map_page_filters_and_opens_viewer(app, tmp_path, cache, monkeypatch):
+    monkeypatch.setenv("BDC_LIBRARY", str(tmp_path / "no-library"))
     from PySide6.QtCore import QDate
     from betterdashcams.gui.app import MainWindow
-    from betterdashcams.gui.map_canvas import Pick
     from betterdashcams.gui.pages.map import MapPage
     from betterdashcams.gui.pages.viewer import ViewerPage
     card = make_card(tmp_path / "card", seconds=60)
@@ -203,3 +224,17 @@ def test_map_page_filters_and_opens_viewer(app, tmp_path, cache):
                 and viewer.tl.start.hour == 17)
     assert wait(app, lambda: abs(viewer._now() - (brake.into - 3.0)) < 1.5)
     win.close()
+
+
+def test_tile_cache_offline(app, tmp_path):
+    from PySide6.QtGui import QColor, QPixmap
+    from betterdashcams.gui.tiles import TileCache
+    tc = TileCache(folder=tmp_path / "tiles")
+    tc.online = False
+    assert tc.get(3, 2, 3) is None and not tc._queue  # offline: nothing fetched
+    pm = QPixmap(256, 256)
+    pm.fill(QColor("red"))
+    tc.path_for(3, 2, 3).parent.mkdir(parents=True)
+    pm.save(str(tc.path_for(3, 2, 3)))
+    assert tc.get(3, 2, 3) is not None and tc.cached(3, 2, 3) is not None
+    assert tc.disk_usage()[0] == 1

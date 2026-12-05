@@ -71,6 +71,19 @@ and Windows. It has a page per feature:
   Loud spikes need audio analysis, so **Find highlights for this trip** runs
   `bdc highlights` on just that trip in the Jobs panel. Video playback needs Qt
   Multimedia (`PySide6-Addons`, part of the `gui` extra).
+* **Map**: every trip's GPS route on one map, from the footage library (all
+  imported trips) plus whatever is on the card. Filter by date (or last 7/30/90
+  days), drive/parking, a named place ("trips that pass near Home") or an area
+  you draw with Shift+drag. Pins mark highlight moments (◆, from
+  `highlights.json`), hard brakes, locked clips (■) and Event Search hits.
+  Colour routes by trip or by speed. Hover for details; double-click a route or
+  pin (or a row in the Trips / Pins tables) to open the Trip Viewer at that
+  moment. The Places tab names places (right-click the map → *Add a place
+  here*) and lists frequent stops, i.e. where trips most often start and end.
+  The street map comes from OpenStreetMap tiles: only what's on screen is
+  downloaded, two at a time, cached on disk for 30 days. Untick *Map tiles* to
+  stay fully offline (routes on a plain grid). GPS read from card clips is
+  cached too, so only new clips are parsed.
 
 Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
 the window never freezes, jobs queue up and can be cancelled, and each job shows
@@ -124,6 +137,47 @@ which get cut. Everything found is in `highlights.json`. GPS and loudness are
 cached in `<out>/.cache`, so re-running with other thresholds is instant. All
 thresholds are first guesses from one day of footage; see `bdc highlights -h`.
 
+## Event search (natural language)
+
+```sh
+bdc search-setup                                   # once: PyTorch (CUDA build on NVIDIA), transformers
+bdc index /Volumes/Untitled                        # ~1 frame/s of every drive clip -> ~/dashcam/search-index
+bdc search "a cyclist at night"
+bdc search "stopped at a red light" --max-speed 2
+bdc search "car cutting in front of me" --recheck 15     # a vision model re-checks the top 15
+bdc search "police car" --combined ~/Videos/dashcam/trip_2026-12-04_1654_F.mp4
+```
+
+Or use the **Event Search** page in the app: type a description, get a gallery of
+matching moments with times, speed, nearby speech and a film strip around each
+hit, then **Add to Timeline** to mark them in the Trip Viewer. The Trip Viewer
+also has a "Find moments" box that searches just the open trip.
+
+How it works:
+
+* **Index once.** `bdc index` decodes only keyframes (about one a second on this
+  camera, so much faster than a full decode) and embeds each frame with
+  SigLIP 2 (`google/siglip2-base-patch16-384` by default) on CUDA, Apple GPU
+  (MPS) or CPU. Per clip it stores the embeddings, a small JPEG thumbnail per
+  frame, GPS speed and hard-brake times, about 25 MB per hour of footage.
+  Already-indexed clips are skipped. Combined trip videos can be indexed too.
+* **Search instantly.** The description is embedded and compared with every
+  frame. Neighbouring matching frames merge into one moment. Filters: speed,
+  near a hard brake, locked only, time range, near speech matching a regex, one
+  combined video. Words that were also said nearby (from `bdc transcribe`) give
+  a small boost.
+* **Re-check with a vision model.** Single-frame models are good at what is in
+  view (a red truck, rain, a tunnel) and weak at actions over time (someone
+  cutting you off). `--recheck N` shows six frames around each of the top N to
+  a local vision-language model (Qwen3-VL 2B by default; 4B/8B and SmolVLM2 also
+  work) and re-ranks by its yes/no confidence, keeping its one-line answer.
+* **Combined videos.** Hits on card clips are mapped into a combined trip video
+  through its `.json` sidecar, so nothing is re-indexed.
+
+Disk: PyTorch 1-4 GB, search model ~1.5 GB, vision model ~4.5 GB (2B), the last
+two downloaded on first use into `~/.cache/huggingface`. Scores and prompt
+templates are first guesses; tune them on real footage.
+
 ## Layout
 
 ```
@@ -134,6 +188,8 @@ betterdashcams/
   combine/        trips + lossless join (`bdc trips`, `bdc combine`)
   transcribe/     offline speech-to-text (`bdc transcribe`, `bdc transcribe-search`)
   highlights/     hard braking, loud moments, keywords -> short clips (`bdc highlights`)
+  search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
+  mapview/        trip routes, pins, places and filters for the Map page
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel
     jobs.py       runs `bdc` subcommands in the background

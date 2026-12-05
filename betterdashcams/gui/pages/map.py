@@ -26,7 +26,7 @@ from ..timeline_bar import LANE_COLORS
 from ..widgets import DataTable, PathPicker, StatGrid, human_size
 from .base import Page
 
-MAP_LANES = ["moment", "brake", "locked", "search", "loud", "words"]
+MAP_LANES = ["moment", "brake", "locked", "search"]
 QUICK_RANGES = [("All", None), ("7 days", 7), ("30 days", 30), ("90 days", 90), ("1 year", 365)]
 
 
@@ -37,8 +37,8 @@ class _Progress(QObject):
 class MapPage(Page):
     title = "Map"
     description = ("Every trip's GPS route on one map. Filter by date, place (e.g. near Home) "
-                   "or a drawn area (Shift+drag). Pins: highlights ◆, hard brakes, locked clips, "
-                   "search hits. Double-click a route or pin to open the Trip Viewer there.")
+                   "or a drawn area (Shift+drag). Pins: highlights ◆, hard brakes ●, locked clips ■, "
+                   "search hits ●. Double-click a route or pin to open the Trip Viewer there.")
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
@@ -72,7 +72,7 @@ class MapPage(Page):
         f1.addWidget(self.until)
         for text, days in QUICK_RANGES:
             b = QPushButton(text)
-            b.setMaximumWidth(64)
+            b.setMaximumWidth(60)
             b.setToolTip("Trips from the last N days of footage on the card" if days else
                          "Every trip on the card")
             b.clicked.connect(lambda _=False, d=days: self._quick_range(d))
@@ -97,20 +97,20 @@ class MapPage(Page):
         self.with_events.toggled.connect(self._refilter)
         f1.addWidget(self.with_events)
         self.area_label = QLabel()
-        f1.addWidget(self.area_label)
         self.clear_area = QPushButton("Clear area")
         self.clear_area.clicked.connect(lambda: self._set_area(None))
-        f1.addWidget(self.clear_area)
         f1.addStretch(1)
         self.layout_.addLayout(f1)
 
         f2 = QHBoxLayout()
         f2.addWidget(QLabel("Highlights"))
         self.highlights = PathPicker("highlights/out", "Highlights folder (highlights.json)")
+        self.highlights.setMinimumWidth(220)
         self.highlights.changed.connect(lambda _p: self.rebuild())
         f2.addWidget(self.highlights, 1)
-        f2.addWidget(QLabel("Show"))
-        hidden = str(s.value("map/hidden_lanes", "loud,words")).split(",")
+        f3 = QHBoxLayout()
+        f3.addWidget(QLabel("Show"))
+        hidden = str(s.value("map/hidden_lanes", "")).split(",")
         self.lane_boxes: dict[str, QCheckBox] = {}
         for lane in MAP_LANES:
             cb = QCheckBox(LANE_LABELS[lane])
@@ -118,8 +118,7 @@ class MapPage(Page):
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._refilter)
             self.lane_boxes[lane] = cb
-            f2.addWidget(cb)
-        f2.addSpacing(12)
+            f3.addWidget(cb)
         f2.addWidget(QLabel("Colour"))
         self.color_box = QComboBox()
         self.color_box.addItems(["by trip", "by speed"])
@@ -133,10 +132,21 @@ class MapPage(Page):
         self.tiles_box.setChecked(s.value("map/tiles", "true") == "true")
         self.tiles_box.toggled.connect(self._tiles_toggled)
         f2.addWidget(self.tiles_box)
+        f3.addStretch(1)
+        f3.addWidget(self.area_label)
+        f3.addWidget(self.clear_area)
         fit = QPushButton("Fit")
         fit.setToolTip("Zoom to every trip shown")
         fit.clicked.connect(self._fit_shown)
-        f2.addWidget(fit)
+        f3.addWidget(fit)
+        f2.addWidget(QLabel("Footage"))
+        self.source_box = QComboBox()
+        self.source_box.addItems(["card + library", "card only", "library only"])
+        self.source_box.setToolTip("Library = clips imported with `bdc import` (all your past "
+                                   "trips, GPS already indexed). Card = what's on the SD card now.")
+        self.source_box.setCurrentText(str(s.value("map/source", "card + library")))
+        self.source_box.currentTextChanged.connect(self._source_changed)
+        f2.addWidget(self.source_box)
         self.rebuild_btn = QPushButton("Reload")
         self.rebuild_btn.setToolTip("Re-read the card's GPS and highlights.json "
                                     "(GPS is cached, so only new clips are read)")
@@ -174,6 +184,7 @@ class MapPage(Page):
         ml = QVBoxLayout(mapw)
         ml.setContentsMargins(0, 0, 0, 0)
         ml.setSpacing(2)
+        ml.addLayout(f3)
         ml.addWidget(self.canvas, 1)
         lrow = QHBoxLayout()
         lrow.addWidget(self.legend, 1)
@@ -182,8 +193,9 @@ class MapPage(Page):
         ml.addLayout(lrow)
 
         # ------------------------------------------------------------ right side
-        self.summary = StatGrid(columns=2)
-        self.selection = StatGrid(columns=2)
+        self.summary = StatGrid(columns=2, wrap=True)
+        self.summary.setToolTip("Where the GPS came from is in the status bar after each load")
+        self.selection = StatGrid(columns=2, wrap=True)
         self.open_btn = QPushButton("Open in Trip Viewer")
         self.open_btn.clicked.connect(self._open_selected)
         self.open_btn.setEnabled(False)
@@ -214,6 +226,8 @@ class MapPage(Page):
         self.place_table = DataTable(["Place", "Lat", "Lon", "Radius m", "Trips through", "Starts",
                                       "Ends"])
         self.place_table.setToolTip("Double-click to centre the map there")
+        self.place_table.itemSelectionChanged.connect(
+            lambda: (p := self._selected_place()) and self.radius.setValue(p.radius_m))
         self.place_table.doubleClicked.connect(
             lambda idx: (p := self.place_table.payload(idx.row())) and self.canvas.center_on(
                 p.lat, p.lon, 15))
@@ -282,7 +296,7 @@ class MapPage(Page):
         self._refilter()
 
     def on_shown(self) -> None:
-        if self._dirty and self.ctx.scan is not None:
+        if self._dirty and (self.ctx.scan is not None or self._library() is not None):
             self.rebuild()
         self.canvas.setFocus()
 
@@ -291,17 +305,41 @@ class MapPage(Page):
         if self.isVisible():
             self.rebuild()
 
+    @staticmethod
+    def _library():
+        """The footage library, if one is set up and exists."""
+        try:
+            from ...library import Library, default_library
+            root = default_library()
+            lib = Library(root) if root else None
+            return lib if lib is not None and lib.exists else None
+        except Exception:
+            return None
+
+    def _source_changed(self, text: str) -> None:
+        self.ctx.settings.setValue("map/source", text)
+        self._fitted = False
+        self.rebuild()
+
     def rebuild(self) -> None:
-        scan = self.ctx.scan
-        if scan is None:
+        mode = self.source_box.currentText()
+        scan = self.ctx.scan if mode != "library only" else None
+        lib = self._library() if mode != "card only" else None
+        if scan is None and lib is None:
+            self.routes = []
+            self._stats = ("no footage: pick the card at the top" if mode != "library only" else
+                           "no library set up (bdc import)")
+            self._refilter()
             return
         self._dirty = False
         self._gen += 1
         gen = self._gen
         gap = float(self.ctx.settings.value("combine/gap", DEFAULT_GAP_SECONDS))
         hl = [self.highlights.path()] if self.highlights.path() else []
+        if lib is not None:
+            hl.append(str(lib.highlights))
         extra = list(self.ctx.timeline_markers)
-        clips = list(scan.videos)
+        card_clips = list(scan.videos) if scan is not None else []
         self._building = True
         self.rebuild_btn.setEnabled(False)
         self.progress.setRange(0, 0)
@@ -316,24 +354,44 @@ class MapPage(Page):
                 sig.changed.emit(done, total, msg)
 
         def work():
-            from ...mapview.routes import CachedGpsReader
-            src = CachedGpsReader()
-            routes = build_routes(clips, gap=gap, highlights=hl, extra_markers=extra,
+            from ...library import clip_id
+            from ...mapview.routes import CachedGpsReader, LibraryGpsSource
+            clips = {}
+            if lib is not None:
+                sig.changed.emit(0, 0, "Reading the footage library…")
+                for lc in lib.clips():
+                    try:
+                        c = lc.as_clip()
+                    except Exception:
+                        c = None
+                    if c is not None:
+                        clips[lc.id] = c
+            in_lib = len(clips)
+            for c in card_clips:
+                clips.setdefault(clip_id(c.path.name), c)
+            src = LibraryGpsSource(lib) if lib is not None else CachedGpsReader()
+            routes = build_routes(clips.values(), gap=gap, highlights=hl, extra_markers=extra,
                                   source=src, progress=progress)
-            return routes, src
+            return routes, src, in_lib, len(clips) - in_lib
 
         def done(result):
             if gen != self._gen:
                 return
-            routes, src = result
+            routes, src, in_lib, card_only = result
             self._building = False
             self.rebuild_btn.setEnabled(True)
             self.progress.hide()
             self.routes = routes
             gps = sum(r.gps_clips for r in routes)
             n = sum(len(r.clips) for r in routes)
-            self._stats = (f"{gps:,}/{n:,} clips have GPS · {src.misses:,} read now, "
-                           f"{src.hits:,} from cache")
+            where = []
+            if lib is not None:
+                where.append(f"{in_lib:,} library clips")
+            if scan is not None:
+                where.append(f"{card_only:,} card-only clips")
+            self._stats = (f"{gps:,}/{n:,} clips have GPS ({', '.join(where)}) · "
+                           f"{src.misses:,} parsed now, {src.hits:,} from "
+                           + ("library/cache" if lib is not None else "cache"))
             self._refilter()
             if not self._fitted:
                 self._fitted = True
@@ -392,7 +450,7 @@ class MapPage(Page):
         self._update_legend()
         self.area_label.setText(
             f"Area: {self.area[0]:.3f},{self.area[1]:.3f} → {self.area[2]:.3f},{self.area[3]:.3f}"
-            if self.area else "<span style='color:gray'>Shift+drag on the map: area filter</span>")
+            if self.area else "<span style='color:gray'>Shift+drag: area filter</span>")
         self.clear_area.setVisible(self.area is not None)
 
     def _quick_range(self, days: int | None) -> None:
@@ -577,7 +635,8 @@ class MapPage(Page):
             ("Recorded", fmt_clock(secs)),
             ("Dates", f"{first:%Y-%m-%d} → {last:%Y-%m-%d}" if first else "—"),
             ("Pins", ", ".join(f"{LANE_LABELS.get(k, k)} {v}" for k, v in counts.items()) or "none"),
-            ("GPS", self._stats or ("reading…" if self._building else "not read yet")),
+            ("GPS", self._stats.split(" (")[0] if self._stats else
+             ("reading…" if self._building else "not read yet")),
             ("Tiles", f"{files:,} cached ({human_size(size)})" if self.tiles_box.isChecked()
              else "off (offline grid)"),
             ("Places", f"{len(self.places)}"),
@@ -591,7 +650,7 @@ class MapPage(Page):
         else:
             bits.append("each trip its own colour; selected trip "
                         "<span style='color:#1c7ed6'>■</span>")
-        bits.append(" ".join(f"<span style='color:{LANE_COLORS[l]}'>{'◆' if l == 'moment' else '●'}"
+        bits.append(" ".join(f"<span style='color:{LANE_COLORS[l]}'>{'◆' if l == 'moment' else '■' if l == 'locked' else '●'}"
                              f"</span>&nbsp;{LANE_LABELS[l]}"
                              for l, cb in self.lane_boxes.items() if cb.isChecked()))
         bits.append("<span style='color:gray'>drag pan · wheel zoom · Shift+drag area · "

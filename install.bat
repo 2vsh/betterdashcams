@@ -199,6 +199,20 @@ echo  Checking the install...
 if errorlevel 1 goto :fail
 del "%MARKER%" >nul 2>nul
 if not "%EXTRAS%"=="transcribe,gui,gpu" goto :checked
+
+rem ---------------------------------------------------------------- event search (optional)
+rem Natural-language event search needs PyTorch + transformers (several GB), so ask.
+rem search-setup picks the CUDA build of PyTorch when an NVIDIA card is found.
+echo.
+echo  Optional: natural-language Event Search ^("a cyclist at night", "red light"^).
+echo  Needs about 3-4 GB more for PyTorch with CUDA now, plus about 6 GB of models
+echo  that download the first time you use it. You can also install it later from
+echo  the Event Search page in the app.
+choice /c YN /n /m "  Install Event Search now? [Y/N] "
+if errorlevel 2 goto :search_done
+"%VPY%" -m betterdashcams search-setup
+if errorlevel 1 echo  Event Search did not install. The rest of bdc works; try again from the app.
+:search_done
 echo  Testing GPU transcription ^(downloads the 75 MB "tiny" model once^)...
 "%VPY%" -c "import sys, betterdashcams.transcribe.engine as e; sys.exit(e.gpu_selftest())"
 :checked
@@ -214,6 +228,7 @@ echo     bdc gui
 echo     bdc trips E:\
 echo     bdc combine E:\ -o "%%USERPROFILE%%\Videos\dashcam"
 echo     bdc transcribe E:\ -o "%%USERPROFILE%%\Videos\dashcam\transcripts"
+echo     bdc index E:\        then   bdc search "a cyclist at night"
 echo.
 echo  ^(E:\ is your SD card's drive letter.^) The first transcription downloads
 echo  the Whisper model ^(a few hundred MB^). With an RTX card, try --model large-v3.

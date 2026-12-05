@@ -15,8 +15,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
-    QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
 from ...clips import filter_clips
@@ -103,6 +103,22 @@ class ViewerPage(Page):
         form.setContentsMargins(0, 0, 0, 0)
         form.addRow(src)
         form.addRow(paths)
+        # Event search inside this trip (see pages/search.py; needs an index).
+        self.find_query = QLineEdit(placeholderText="Find moments in this trip, e.g. 'a cyclist', "
+                                                    "'stopped at a red light' (Event Search index)")
+        self.find_query.returnPressed.connect(self._find_moments)
+        self.find_top = QSpinBox(minimum=1, maximum=200, value=15)
+        self.find_top.setToolTip("How many moments to mark")
+        find_go = QPushButton("Find moments")
+        find_go.clicked.connect(self._find_moments)
+        self.find_status = QLabel()
+        frow_ = QHBoxLayout()
+        frow_.addWidget(self.find_query, 1)
+        frow_.addWidget(QLabel("Top"))
+        frow_.addWidget(self.find_top)
+        frow_.addWidget(find_go)
+        frow_.addWidget(self.find_status)
+        form.addRow(frow_)
         form.addRow(self.source_label)
         self.layout_.addLayout(form)
 
@@ -445,6 +461,42 @@ class ViewerPage(Page):
             self.route.set_data(self.data)
             self._refresh_table()
             self._show_info(self._now())
+
+    def _find_moments(self) -> None:
+        """Run an event search limited to this trip's clips and mark the hits."""
+        from ..search_service import SETTINGS_INDEX, default_index_dir, service
+        query = self.find_query.text().strip()
+        tl = self.tl
+        if not query:
+            return
+        if not tl:
+            self.find_status.setText("Open a trip first.")
+            return
+        svc = service()
+        if svc.missing():
+            self.find_status.setText("Event search isn't installed (see the Event Search page).")
+            return
+        from ...search.query import Filters
+        stems = {seg.stem for seg in tl.segments}
+        if tl.combined:
+            stems.add(Path(tl.combined).stem)
+        index_dir = str(self.ctx.settings.value(SETTINGS_INDEX, "") or default_index_dir())
+        self.find_status.setText("Searching…")
+
+        def done(result):
+            _idx, moments, secs = result
+            # Replace earlier hits for the same words instead of stacking duplicates.
+            self.ctx.timeline_markers[:] = [m for m in self.ctx.timeline_markers
+                                            if not (m.get("kind") == "search" and m.get("label") == query)]
+            self.ctx.add_timeline_markers([m.marker() for m in moments])
+            self.find_status.setText(f"{len(moments)} moments marked ({secs:.1f} s)"
+                                     if moments else "No matches in this trip's indexed clips.")
+
+        svc.search_async(index_dir, query, filters=Filters(stems=stems), top=self.find_top.value(),
+                         transcripts_dir=self.transcripts.path() or None,
+                         on_done=done,
+                         on_error=lambda e: self.find_status.setText(f"Failed: {e.splitlines()[0][:120]}"),
+                         on_status=self.find_status.setText)
 
     def _find_highlights(self) -> None:
         tl = self.tl
