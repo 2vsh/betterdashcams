@@ -6,10 +6,10 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QWidget,
+    QLineEdit, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QWidget,
 )
 
 
@@ -123,6 +123,73 @@ class _Item(QTableWidgetItem):
             return str(self.key) < str(other.key)
 
 
+def _cell(table: QTableWidget, row: int, col: int) -> str:
+    item = table.item(row, col)
+    # Tabs/newlines inside a cell would break the pasted rows apart.
+    return " ".join(item.text().split()) if item else ""
+
+
+def table_text(table: QTableWidget, *, headers: bool = False,
+               columns: Sequence[int] | None = None, all_rows: bool = False) -> str:
+    """The selected rows (or every visible row) as tab-separated text, in the
+    order and column order shown on screen. Pastes cleanly into a spreadsheet,
+    and reads fine in a text editor or chat."""
+    hh = table.horizontalHeader()
+    if columns is None:
+        columns = [hh.logicalIndex(v) for v in range(hh.count())
+                   if not table.isColumnHidden(hh.logicalIndex(v))]
+    if all_rows:
+        rows = range(table.rowCount())
+    else:
+        rows = sorted({i.row() for i in table.selectionModel().selectedIndexes()})
+    lines = []
+    if headers:
+        lines.append("\t".join(table.horizontalHeaderItem(c).text() if table.horizontalHeaderItem(c)
+                                else "" for c in columns))
+    for r in rows:
+        if not table.isRowHidden(r):
+            lines.append("\t".join(_cell(table, r, c) for c in columns))
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def copy_to_clipboard(text: str) -> None:
+    if text:
+        QGuiApplication.clipboard().setText(text)
+
+
+def install_copy(table: QTableWidget) -> None:
+    """Cmd/Ctrl+C copies the selected rows; right-click offers more ways to copy."""
+    act = QAction("Copy", table)
+    act.setShortcut(QKeySequence.Copy)
+    act.setShortcutContext(Qt.WidgetShortcut)
+    act.triggered.connect(lambda: copy_to_clipboard(table_text(table)))
+    table.addAction(act)
+
+    def menu(pos):
+        col = table.columnAt(pos.x())
+        n = len({i.row() for i in table.selectionModel().selectedIndexes()})
+        m = QMenu(table)
+        rows = f"{n} row{'s' if n != 1 else ''}"
+        a = m.addAction(f"Copy {rows}", lambda: copy_to_clipboard(table_text(table)))
+        a.setShortcut(QKeySequence.Copy)
+        m.addAction(f"Copy {rows} with headers",
+                    lambda: copy_to_clipboard(table_text(table, headers=True)))
+        if col >= 0:
+            name = table.horizontalHeaderItem(col).text() if table.horizontalHeaderItem(col) else ""
+            m.addAction(f"Copy only the \u201c{name}\u201d column",
+                        lambda: copy_to_clipboard(table_text(table, columns=[col])))
+        for a in m.actions():
+            a.setEnabled(n > 0)
+        m.addSeparator()
+        m.addAction("Copy all shown rows with headers",
+                    lambda: copy_to_clipboard(table_text(table, headers=True, all_rows=True)))
+        m.addAction("Select all", table.selectAll)
+        m.exec(table.viewport().mapToGlobal(pos))
+
+    table.setContextMenuPolicy(Qt.CustomContextMenu)
+    table.customContextMenuRequested.connect(menu)
+
+
 class DataTable(QTableWidget):
     """Read-only, sortable table filled from rows of (display, sort key) cells.
 
@@ -145,6 +212,7 @@ class DataTable(QTableWidget):
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setStretchLastSection(stretch_last)
         hh.setSortIndicator(0, Qt.AscendingOrder)
+        install_copy(self)
 
     def set_rows(self, rows: Iterable[Sequence], payloads: Sequence | None = None) -> None:
         self.setSortingEnabled(False)
