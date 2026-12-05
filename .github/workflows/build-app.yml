@@ -66,7 +66,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14        # Apple Silicon
+          - os: macos-15        # Apple Silicon (macos-14 images are retired)
             cli: dist/Betterdashcams.app/Contents/MacOS/bdc
           - os: windows-latest
             cli: dist/Betterdashcams/bdc.exe
