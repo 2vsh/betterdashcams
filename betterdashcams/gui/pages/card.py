@@ -20,7 +20,8 @@ class CardPage(Page):
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
         self.stats = StatGrid(columns=4)
-        self.stats.set_items([("Card", ctx.card or "none selected")])
+        self.stats.set_items([("Card", ctx.card or "none selected"),
+                              ("Status", "" if ctx.card else "Pick the card folder at the top (Browse…).")])
         self.layout_.addWidget(self.stats)
 
         self.days = DataTable(["Day", "Drive clips", "Parking clips", "Locked", "Photos", "Trips",
@@ -48,10 +49,23 @@ class CardPage(Page):
         split.setSizes([180, 420])
         self.layout_.addWidget(split, 1)
 
+        ctx.scan_progress.connect(self._progress)
+        ctx.scan_failed.connect(self._failed)
+
     def on_card_changed(self, path):
-        self.stats.set_items([("Card", path), ("Status", "scanning…")])
         self.days.set_rows([])
         self.clips.set_rows([])
+        self._apply_filter()
+
+    def _progress(self, done, total, message):
+        self.stats.set_items([("Card", self.ctx.card), ("Status", message)])
+
+    def _failed(self, message):
+        self.stats.set_items([("Card", self.ctx.card or "none selected"), ("Status", message)])
+        if self.ctx.scan is None:
+            self.days.set_rows([])
+            self.clips.set_rows([])
+            self._apply_filter()
 
     def on_card_scanned(self, scan: CardScan):
         vids, photos = scan.videos, scan.photos

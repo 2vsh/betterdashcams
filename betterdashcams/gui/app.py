@@ -9,7 +9,7 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QDockWidget, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox,
-    QPushButton, QStackedWidget, QToolBar, QWidget,
+    QProgressBar, QPushButton, QStackedWidget, QToolBar, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
@@ -38,11 +38,23 @@ class MainWindow(QMainWindow):
         rescan = QPushButton("Rescan")
         rescan.clicked.connect(self.ctx.rescan)
         holder = QWidget()
-        hl = QHBoxLayout(holder)
-        hl.setContentsMargins(6, 2, 6, 2)
+        outer = QVBoxLayout(holder)
+        outer.setContentsMargins(6, 2, 6, 2)
+        outer.setSpacing(2)
+        hl = QHBoxLayout()
         hl.addWidget(QLabel("<b>Card</b>"))
         hl.addWidget(self.card, 1)
         hl.addWidget(rescan)
+        outer.addLayout(hl)
+        # Scan progress, shown only while a scan runs (every page can see it).
+        self.scan_bar = QProgressBar()
+        self.scan_bar.setTextVisible(True)
+        self.scan_bar.setMaximumHeight(18)
+        self.scan_bar.hide()
+        outer.addWidget(self.scan_bar)
+        self.ctx.scan_progress.connect(self._scan_progress)
+        self.ctx.card_scanned.connect(lambda _scan: self.scan_bar.hide())
+        self.ctx.scan_failed.connect(lambda _msg: self.scan_bar.hide())
         bar.addWidget(holder)
         self.addToolBar(Qt.TopToolBarArea, bar)
 
@@ -92,6 +104,18 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(int(self.ctx.settings.value("ui/page", 0)) % len(self.pages))
         if self.ctx.card:
             QTimer.singleShot(0, self.ctx.rescan)
+
+    def _scan_progress(self, done: int, total: int, message: str) -> None:
+        if total:
+            self.scan_bar.setRange(0, total)
+            self.scan_bar.setValue(done)
+            self.scan_bar.setFormat(f"{message}  (%p%)")
+        else:  # total not known yet: busy animation plus a running count
+            self.scan_bar.setRange(0, 0)
+            self.scan_bar.setFormat(message)
+        # macOS styles don't draw text on a busy bar, so the status bar carries it too.
+        self.statusBar().showMessage(message)
+        self.scan_bar.show()
 
     def _show_page(self, i: int) -> None:
         if i < 0:

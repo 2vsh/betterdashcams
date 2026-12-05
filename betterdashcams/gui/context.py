@@ -6,6 +6,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import QObject, QSettings, Signal
 
@@ -33,15 +34,26 @@ class CardScan:
         return self.sizes.get(clip.path, 0)
 
 
-def scan(root: str | Path) -> CardScan:
+ProgressFn = Callable[[int, int, str], None]  # done, total (0 = unknown yet), message
+
+
+def scan(root: str | Path, progress: ProgressFn | None = None) -> CardScan:
+    """Scan a card in two steps, reporting progress for each:
+    list the folders (total unknown), then read every file's size (i of n)."""
     t0 = time.monotonic()
-    clips = scan_card(root, photos=True)
+    report = progress or (lambda *_: None)
+    report(0, 0, "Listing files…")
+    clips = scan_card(root, photos=True,
+                      progress=lambda seen, folder: report(
+                          seen, 0, f"Listing files: {seen:,} found ({Path(folder).name})"))
     sizes = {}
-    for c in clips:
+    n = len(clips)
+    for i, c in enumerate(clips, 1):
         try:
             sizes[c.path] = os.stat(c.path).st_size
         except OSError:
             sizes[c.path] = 0
+        report(i, n, f"Reading file info: {i:,} / {n:,} clips and photos")
     return CardScan(Path(root), clips, sizes, time.monotonic() - t0)
 
 
@@ -50,6 +62,9 @@ class AppContext(QObject):
 
     card_changed = Signal(str)  # new card path, before the scan finishes
     card_scanned = Signal(object)  # CardScan
+    # Scan progress: done, total (0 while the total is unknown), message.
+    scan_progress = Signal(int, int, str)
+    scan_failed = Signal(str)  # why there is no scan (no card, not found, error)
     status = Signal(str)  # one-line message for the status bar
 
     def __init__(self, jobs: JobManager | None = None, parent=None):
@@ -66,7 +81,7 @@ class AppContext(QObject):
 
     def set_card(self, path: str) -> None:
         path = path.strip()
-        if path == self.card and self.scan is not None:
+        if path == self.card and (self.scan is not None or self.scanning):
             return
         self.card = path
         self.settings.setValue("card", path)
@@ -75,14 +90,25 @@ class AppContext(QObject):
         self.rescan()
 
     def rescan(self) -> None:
-        if not self.card:
+        card = self.card
+        if not card:
+            self._fail("No card selected. Pick the card folder at the top (Browse…).")
             return
-        if not Path(self.card).exists():
-            self.status.emit(f"Card folder not found: {self.card}")
+        if not Path(card).is_dir():
+            self._fail(f"Card folder not found: {card}. Is the card plugged in?")
             return
         self.scanning = True
-        self.status.emit(f"Scanning {self.card}…")
-        card = self.card
+        self.status.emit(f"Scanning {card}…")
+        self.scan_progress.emit(0, 0, "Listing files…")
+        last = [0.0]
+
+        def progress(done: int, total: int, message: str) -> None:
+            # Runs on the worker thread; the signal is delivered on the UI thread.
+            # Throttled so a big card doesn't flood the event loop.
+            now = time.monotonic()
+            if card == self.card and (now - last[0] > 0.05 or (total and done == total)):
+                last[0] = now
+                self.scan_progress.emit(done, total, message)
 
         def done(result: CardScan):
             if card != self.card:  # user picked another card meanwhile; its scan is still running
@@ -96,7 +122,11 @@ class AppContext(QObject):
         def fail(msg: str):
             if card != self.card:
                 return
-            self.scanning = False
-            self.status.emit(f"Scan failed: {msg.splitlines()[0]}")
+            self._fail(f"Scan failed: {msg.splitlines()[0]}")
 
-        run_bg(lambda: scan(card), done, fail)
+        run_bg(lambda: scan(card, progress), done, fail)
+
+    def _fail(self, message: str) -> None:
+        self.scanning = False
+        self.status.emit(message)
+        self.scan_failed.emit(message)
