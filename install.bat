@@ -41,11 +41,8 @@ echo.
 pause
 
 where winget >nul 2>nul
-if errorlevel 1 (
-    set "HAVE_WINGET="
-) else (
-    set "HAVE_WINGET=1"
-)
+set "HAVE_WINGET=1"
+if errorlevel 1 set "HAVE_WINGET="
 
 rem ---------------------------------------------------------------- Python
 call :find_python
@@ -70,8 +67,10 @@ echo  ^(tick "Add python.exe to PATH"^), then run install.bat again.
 goto :fail
 
 :have_python
-for /f "delims=" %%V in ('"%PY% -c "import sys; print(sys.version.split()[0])""') do set "PYVER=%%V"
-echo [1/4] Using Python %PYVER%: %PY%
+rem Rule for this file: never put a python -c "..." or a path inside a
+rem for/if ( ... ) block. cmd.exe can end the block at a ")" in the code or path.
+echo [1/4] Using Python:
+%PY% -c "import sys; print('       ' + sys.version.split()[0] + '  ' + sys.executable)"
 
 rem ---------------------------------------------------------------- FFmpeg
 where ffmpeg >nul 2>nul
@@ -180,11 +179,18 @@ exit /b 1
 rem ---------------------------------------------------------------- helpers
 :find_python
 set "PY="
-for %%C in ("py -3.12" "py -3.11" "py -3.13" "py -3" "python") do (
-    if not defined PY (
-        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=%%~C"
-    )
-)
+call :try_python py -3.12
+call :try_python py -3.11
+call :try_python py -3.13
+call :try_python py -3
+call :try_python python
+exit /b 0
+
+:try_python
+if defined PY exit /b 0
+%* -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+if errorlevel 1 exit /b 0
+set "PY=%*"
 exit /b 0
 
 :refresh_path
