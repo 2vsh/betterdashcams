@@ -14,7 +14,9 @@ dependencies = []
 dev = ["pytest>=7"]
 transcribe = ["faster-whisper>=1.0"]
 # Addons holds Qt Multimedia (video playback in the Trip Viewer).
-gui = ["PySide6-Essentials>=6.6", "PySide6-Addons>=6.6"]
+gui = ["PySide6-Essentials>=6.6", "PySide6-Addons>=6.6", "reportlab>=4", "pillow"]
+# `bdc report` (incident report PDF). Also pulled in by the gui extra.
+report = ["reportlab>=4", "pillow"]
 # NVIDIA GPU transcription: CUDA 12 cuBLAS + cuDNN 9 runtime libraries for CTranslate2.
 # Natural-language event search. On Windows with an NVIDIA card use
 # `bdc search-setup` instead: it installs the CUDA build of torch.

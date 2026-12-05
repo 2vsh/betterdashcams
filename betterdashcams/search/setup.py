@@ -65,9 +65,8 @@ def torch_status() -> tuple[bool, bool]:
 
 
 def pip(*args: str) -> int:
-    cmd = [sys.executable, "-m", "pip", "install", *args]
-    print("  $ " + " ".join(cmd), flush=True)
-    return subprocess.call(cmd)
+    from ..extras import pip_install  # the packaged app installs into its extras folder
+    return pip_install(*args)
 
 
 def run(args) -> int:

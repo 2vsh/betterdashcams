@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..clips import Clip, find_dcim, parse_name, scan_card
-from ..library import CONFLICTS, Library
+from ..library import CONFLICTS, Library, clip_id
 
 HASH_NAME = "blake2b"
 CHUNK = 4 * 1024 * 1024
@@ -144,10 +144,11 @@ def plan_import(card: str | os.PathLike, library: Library, *, photos: bool = Tru
     # scan_card keeps one copy per (seq, camera); a clip in both Movie and RO
     # is reported once, in RO.
     items = []
+    known = library.by_id()  # one query, not one per clip
     for c in clips:
         rel = card_rel(c, card)
         size = c.path.stat().st_size
-        e = library.get(c.path.name)
+        e = known.get(clip_id(c.path.name))
         dest = library.path(rel)
         if e is not None and e.is_photo != c.is_photo:
             e = None  # can't happen with real names; be safe
@@ -346,12 +347,13 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
             if parse_name(p, dcim) is None:
                 res.unknown.append(str(p.relative_to(card)))
     n = len(clips)
+    known_ids = library.by_id()
     for i, c in enumerate(clips, 1):
         name = c.path.name
         size = c.path.stat().st_size
         res.files += 1
         res.bytes += size
-        e = library.get(name)
+        e = known_ids.get(clip_id(name))
         if e is None or not library.path(e.rel).exists():
             res.missing.append(name)
             log(f"[{i}/{n}] MISSING {name}")

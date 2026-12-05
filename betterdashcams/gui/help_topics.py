@@ -133,6 +133,8 @@ jump there.
 
 * **Find highlights for this trip** runs highlight detection on just this
   trip, which adds loud spikes (they need audio analysis).
+* **Incident report** makes a PDF, video and stills of the moment on screen
+  for insurance (see *Incident report*).
 * **Find moments** searches this trip by description (needs Event Search
   set up and the trip indexed).
 * **Open combined video…** opens a `trip_….mp4`; its `.json` sidecar maps it
@@ -187,6 +189,41 @@ Work). The *Frequent stops* table lists where trips most often start and end.
 The street map comes from OpenStreetMap; only what is on screen is downloaded
 and it is cached for 30 days. Untick **Map tiles** to stay fully offline.
 """, page="Map"),
+    Topic("Stats", """
+# Stats
+
+Totals of your driving from the footage library: distance, driving and moving
+time, average and top speed, hard brakes and locked clips.
+
+* **Group by** day, week, month or trip, and pick the date range.
+* The **bar chart** shows any of those per period; click a bar to list its
+  trips. Below it: minutes at each speed and moving time by hour of day.
+* The tables list periods, every trip and every hard brake. **Double-click** a
+  hard brake to watch it in the Trip Viewer.
+* Switch **km / miles** and the **hard-brake threshold** (default 0.35 g).
+
+Only imported footage counts (see *Import*), only drive clips, and one camera
+per trip. GPS glitches are filtered out and short gaps (tunnels) are bridged.
+
+Command line: `bdc stats --by week`, `--csv`, `--json`.
+""", page="Stats"),
+    Topic("Incident report", """
+# Incident report
+
+For insurance or the police. In the **Trip Viewer**, move to the moment and
+press **Incident report**. A folder `Reports/Incident_<date>_<time>/` is made
+in the library (else `~/dashcam/reports`) with:
+
+* **a PDF**: time, GPS position, speed and heading, hard braking, a route map,
+  a speed graph, six stills from 10 s before to 5 s after, what was said, and
+  the original clips' names and SHA-256 hashes;
+* **the video** from 30 s before to 30 s after, cut without re-encoding;
+* full-size stills, the map, `gps.csv` and `SHA256SUMS.txt` so anyone can check
+  nothing was altered.
+
+Command line: `bdc report <clip> --at <seconds>` or
+`bdc report --time 2026-12-04T12:55:30 --title "Rear-ended on Main St"`.
+"""),
     Topic("Highlights", """
 # Highlights
 
@@ -263,8 +300,13 @@ installer or `pip install -e '.[gui]'`.
 **Transcription is slow.** Use a smaller model (`base`, `small`) or, with an
 NVIDIA card, the installer's GPU option and compute type `float16`.
 
-**Event Search says it is not installed.** Press **Install event search**
-or run `bdc search-setup`. The first search downloads the model (~1.5 GB).
+**Event Search or transcription says it is not installed.** Press the
+**Install** button on that page (or `bdc extras install search` /
+`bdc extras install transcribe` in the downloaded app, `bdc search-setup`
+from source). If it fails, `bdc extras reset` and try again.
+
+**macOS won't open the downloaded app.** System Settings → Privacy &
+Security → **Open Anyway** (it is not notarized). The first search downloads the model (~1.5 GB).
 
 **No map behind the routes.** The tiles need internet; untick *Map tiles* to
 work offline. Routes still show on a grid.

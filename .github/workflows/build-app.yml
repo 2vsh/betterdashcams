@@ -1,0 +1,140 @@
+# Standalone app builds: Betterdashcams.app (macOS, Apple Silicon) and
+# Betterdashcams.exe (Windows x64), with FFmpeg inside. See packaging/.
+#
+#   tag v1.2.3 pushed  -> release "v1.2.3" with both zips
+#   nightly (schedule) -> prerelease "nightly", replaced each night main changed
+#   Run workflow button -> same as nightly, for any branch (release only from main)
+#   pull request touching packaging -> build + smoke test only
+name: Build app
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "0 9 * * *"  # 09:00 UTC, about 1 AM Pacific
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish as the nightly prerelease (main only)"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/build-app.yml"
+      - "betterdashcams/runtime.py"
+      - "betterdashcams/extras.py"
+      - "pyproject.toml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.p.outputs.build }}
+      publish: ${{ steps.p.outputs.publish }}
+    steps:
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build=true; publish=none
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            publish=tag
+          elif [[ "$GITHUB_EVENT_NAME" == schedule || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ inputs.publish }}" == true ) ]]; then
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then publish=nightly; fi
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              # Skip the nightly when main has not moved since the last one.
+              last=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+              if [[ "$last" == "$GITHUB_SHA" ]]; then build=false; fi
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "build=$build publish=$publish"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15        # Apple Silicon (macos-14 images are retired)
+            cli: dist/Betterdashcams.app/Contents/MacOS/bdc
+          - os: windows-latest
+            cli: dist/Betterdashcams/bdc.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[gui]" numpy pyinstaller
+      - name: Build, smoke test and zip
+        run: python packaging/build.py
+      - name: Optional extras install and load inside the app
+        env:
+          BDC_DATA_DIR: ${{ runner.temp }}/bdc-data
+        run: |
+          "${{ matrix.cli }}" extras install transcribe --cpu
+          "${{ matrix.cli }}" extras install search
+          "${{ matrix.cli }}" extras check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.os }}
+          path: dist/Betterdashcams-*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.publish != 'none'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.plan.outputs.publish }}
+        run: |
+          ls -la out
+          cat > notes.md <<'EOF'
+          Standalone builds: no Python needed, FFmpeg included.
+
+          **macOS (Apple Silicon):** unzip, drag Betterdashcams.app to Applications. The app is not
+          notarized, so the first open is blocked: open System Settings > Privacy & Security and click
+          **Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Betterdashcams.app`).
+
+          **Windows (x64):** unzip anywhere and run `Betterdashcams.exe`. If SmartScreen warns, click
+          **More info > Run anyway**. `bdc.exe` in the same folder is the command line.
+
+          Transcription and event search are downloaded from inside the app the first time you use
+          them (Install buttons on their pages, or `bdc extras install transcribe|search`).
+          EOF
+          if [[ "$MODE" == tag ]]; then
+            gh release create "$GITHUB_REF_NAME" out/*.zip -R "$GITHUB_REPOSITORY" \
+              --title "Betterdashcams $GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release delete nightly -y --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+            short=${GITHUB_SHA::7}
+            gh release create nightly out/*.zip -R "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" --title "Nightly build $(date -u +%Y-%m-%d) ($short)" \
+              --notes-file notes.md
+          fi

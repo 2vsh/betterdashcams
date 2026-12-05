@@ -11,7 +11,8 @@ Everything runs on your own computer. The SD card is only ever read.
 ![The Trip Viewer: a whole trip with speed, hard brakes, speech and highlights on the timeline](docs/screenshots/trip-viewer.png)
 
 **Contents:**
-[Install](#install) ·
+[Download the app](#download-the-app) ·
+[Install from source](#install-from-source) ·
 [Quickstart](#quickstart) ·
 [The desktop app](#the-desktop-app) ·
 [Card](#card) ·
@@ -21,13 +22,42 @@ Everything runs on your own computer. The SD card is only ever read.
 [Transcribe](#transcribe) ·
 [Highlights](#highlights) ·
 [Event Search](#event-search) ·
+[Incident report](#incident-report) ·
+[Driving stats](#driving-stats) ·
 [Importing footage](#importing-footage) ·
 [Troubleshooting](#troubleshooting) ·
 [For developers](#for-developers)
 
-## Install
+## Download the app
 
-Download the repo (**Code → Download ZIP**, or `git clone`) and unzip it
+No Python needed. Ready-made builds are on the
+[Releases page](https://github.com/2vsh/betterdashcams/releases): `nightly` is
+rebuilt from `main` each night it changes, and `v*` tags are stable releases.
+FFmpeg is included.
+
+| System | File | First open |
+| --- | --- | --- |
+| **macOS** (Apple Silicon) | `Betterdashcams-<version>-macOS-arm64.zip` | Unzip, drag `Betterdashcams.app` to Applications. It is not notarized, so macOS blocks the first open: System Settings → Privacy & Security → **Open Anyway** (or `xattr -dr com.apple.quarantine /Applications/Betterdashcams.app`). |
+| **Windows** (x64) | `Betterdashcams-<version>-Windows-x64.zip` | Unzip anywhere and run `Betterdashcams.exe`. On a SmartScreen warning: More info → Run anyway. |
+
+Transcription and Event Search are too big to ship (PyTorch alone is 1-4 GB),
+so the app downloads them the first time you need them: the **Install
+transcription** / **Install event search** buttons on those pages, or
+`bdc extras install transcribe` / `bdc extras install search`. They go into a
+per-user folder (`%LOCALAPPDATA%\betterdashcams\extras` on Windows,
+`~/Library/Application Support/betterdashcams/extras` on macOS); `bdc extras`
+lists what is installed and `bdc extras reset` deletes it all.
+
+The app also contains the command line: `bdc.exe` next to `Betterdashcams.exe`,
+or `Betterdashcams.app/Contents/MacOS/bdc` on a Mac.
+
+**No dashcam card handy?** `bdc demo-card ~/demo-card` writes a small made-up
+card (real clips with GPS, a hard brake, a locked clip, a horn) to try every
+page on.
+
+## Install from source
+
+For Linux, or to run the latest code. Download the repo (**Code → Download ZIP**, or `git clone`) and unzip it
 somewhere permanent. Then run the installer for your system:
 
 | System | How |
@@ -59,8 +89,8 @@ safe to run more than once.
 ## Quickstart
 
 1. Put the dashcam's SD card in your computer.
-2. Open **Betterdashcams** from the desktop / Start menu / Applications (or run
-   `bdc gui`).
+2. Open **Betterdashcams** (the downloaded app, the launcher the installer
+   made, or `bdc gui`).
 3. Type or browse to the card at the top of the window: `E:\` on Windows,
    `/Volumes/Untitled` on a Mac, `/media/<you>/<card>` on Linux.
 4. Open **Trip Viewer**, pick a trip and press Play. Speed, hard brakes and
@@ -181,6 +211,8 @@ links), heading, distance, a small route map and a table of every event
 (double-click to jump there). **Find highlights for this trip** runs highlight
 detection on just this trip, which adds the loud spikes. **Find moments**
 searches the open trip by description (see [Event Search](#event-search)).
+**Incident report** makes a PDF of the moment on screen (see
+[Incident report](#incident-report)).
 
 Video playback needs Qt Multimedia (`PySide6-Addons`, part of the `gui` extra,
 which the installers include).
@@ -302,6 +334,63 @@ Hits on card clips are mapped into combined trip videos through their `.json`
 sidecar, so nothing needs re-indexing. Scores and prompt wording are first
 guesses; tune them on real footage.
 
+## Incident report
+
+![An incident report: stills, route map, speed graph and what was said](docs/screenshots/report.png)
+
+For insurance or the police: one click gathers everything about a moment. In
+the **Trip Viewer**, move to the moment and press **Incident report**. It
+writes a folder `Reports/Incident_<date>_<time>/` (in the library, else
+`~/dashcam/reports`) holding:
+
+* **a PDF** with the local and UTC time, GPS position with map links, speed and
+  heading, top speed, hard braking worked out from GPS speed, a hero still, a
+  route map and a speed-over-time graph, six stills from 10 s before to 5 s
+  after, what was said (from transcripts), the original clip names, sizes and
+  SHA-256 hashes, and every GPS reading in the window;
+* **the video**, 30 s before to 30 s after, cut from the original clips without
+  re-encoding (across clip boundaries);
+* full-size stills, `map.png`, `gps.csv`, and `SHA256SUMS.txt` covering the
+  originals and every file in the folder, so anyone can check nothing was
+  altered.
+
+```sh
+bdc report 2026_1204_125413_034200F --at 42        # clip ID from the library, seconds into it
+bdc report /Volumes/Untitled/DCIM/Movie/RO/2026_1204_125613_034202F.MP4 --at 12
+bdc report --time 2026-12-04T12:55:30 --title "Rear-ended on Main St" --zip
+```
+
+Options: `--before/--after`, `--stills -5,0,5`, `--paper a4`, `--offline` (no
+map download), `--no-clip`.
+
+## Driving stats
+
+![Stats: distance, time and hard brakes per day, with charts](docs/screenshots/stats.png)
+
+The **Stats** page totals your driving from the footage library: distance,
+driving and moving time, average and top speed, hard brakes and locked clips,
+per day, week, month or trip.
+
+* A bar chart of any of those per period; click a bar to list its trips.
+* Minutes spent at each speed, and moving time by hour of day.
+* Tables of periods, every trip and every hard brake; double-click a brake to
+  watch it in the Trip Viewer.
+* km or miles; the hard-brake threshold is adjustable.
+
+It reads the library only, so import first (`bdc library-index` reads GPS for
+clips imported without it). Only drive clips count, and one camera per trip,
+so front and rear aren't counted twice. GPS glitches are filtered before
+measuring (zero fixes, single-fix spikes, jumps over 250 km/h, speed blips,
+drift while parked), and gaps of up to 2 minutes (tunnels) are bridged.
+
+```sh
+bdc stats                         # per day
+bdc stats --by week --mph         # per week, in miles
+bdc stats --by trip --since 30d   # every trip in the last 30 days
+bdc stats --by month --chart brakes
+bdc stats --json                  # or --csv > stats.csv
+```
+
 ## Importing footage
 
 ![Import: cards plugged in, what's new on them, and every past import](docs/screenshots/import.png)
@@ -360,6 +449,8 @@ The library can also be set with the `BDC_LIBRARY` environment variable.
 | No street map behind the routes | The tiles need internet. Untick **Map tiles** to work offline. |
 | A job failed | Select it in the Jobs panel to read its log. The first line is the command; run it in a terminal for the same error. |
 | macOS won't open `install.command` | Right-click it → Open the first time (it is not signed). |
+| macOS says the app "can't be opened" | System Settings → Privacy & Security → **Open Anyway** (the app is not notarized). |
+| Install transcription / event search fails in the app | Run `bdc extras reset`, then press the Install button again. |
 
 ## For developers
 
@@ -376,12 +467,16 @@ betterdashcams/
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
   mapview/        trip routes, pins, places and filters for the Map page
   viewer/         timeline model for the Trip Viewer
+  report/         incident report PDF (`bdc report`): data, static map, layout
+  stats/          driving stats per trip/day/week/month (`bdc stats`, Stats page)
+  synthetic.py    generated test cards (`bdc demo-card`)
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel, F1 help
     jobs.py       runs `bdc` subcommands in the background
     help_topics.py  text of the in-app Help page, one topic per page
     pages/        one module per feature, listed in pages/__init__.py
 docs/screenshots/ README images, made by tools/screenshots.py
+packaging/        PyInstaller build of the Mac .app and Windows .exe
 ```
 
 ### Adding a feature to the app
@@ -401,11 +496,27 @@ docs/screenshots/ README images, made by tools/screenshots.py
 card and writes `docs/screenshots/*.png`. On a headless Linux box it needs
 `libegl1 libgl1 libxkbcommon0 libfontconfig1`.
 
+### Building the app
+
+`packaging/` holds the PyInstaller build. `python packaging/build.py` downloads
+a static FFmpeg (`fetch_ffmpeg.py`), builds the app with both executables
+(window + `bdc`), smoke-tests it and zips it into `dist/`. The
+[Build app](.github/workflows/build-app.yml) workflow runs this on macOS and
+Windows for tags, nightly, and pull requests that touch packaging; run it by
+hand from the Actions tab to publish a fresh nightly. Inside the app,
+`betterdashcams/runtime.py` puts the bundled FFmpeg on PATH, points GUI jobs at
+the bundled `bdc`, and adds the extras folder to `sys.path`.
+
 ### Tests
 
 ```sh
 pip install -e '.[dev,gui]' && pytest
 ```
 
+Most feature tests run end to end on a generated card
+(`tests/test_synthetic_card.py`): real MP4 clips with embedded GPS (one hard
+brake), a locked clip, a horn, a muted mic, a parking clip and a photo, made by
+`betterdashcams/synthetic.py` in a few seconds. New features should add a test
+there. CI runs the suite on Linux, macOS and Windows for every pull request.
 GUI tests run offscreen (`QT_QPA_PLATFORM=offscreen`) and are skipped when
 PySide6 is not installed.

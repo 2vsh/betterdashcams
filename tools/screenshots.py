@@ -268,6 +268,17 @@ def main() -> int:
     settle(app, 0.8)
     save(win, out, "map")
 
+    # ---------------------------------------------------------------- Stats
+    if "Stats" in page:
+        st = page["Stats"]
+        win.show_page("Stats")
+        i = st.range_box.findText("All time") if hasattr(st, "range_box") else -1
+        if i >= 0:
+            st.range_box.setCurrentIndex(i)
+        wait(app, lambda: getattr(st, "periods", None), 60)
+        settle(app, 1.0)
+        save(win, out, "stats")
+
     # ---------------------------------------------------------------- Help
     win.show_page("Trip Viewer")
     win.show_help()
@@ -275,7 +286,28 @@ def main() -> int:
     save(win, out, "help")
 
     win.close()
+    report_shot(paths, library, work, out)
     return 0
+
+
+def report_shot(paths: dict, library: Path, work: Path, out: Path) -> None:
+    """First page of a real `bdc report` PDF (needs pdftoppm from poppler)."""
+    import shutil
+    if not shutil.which("pdftoppm"):
+        print("skipped report.png: pdftoppm not found")
+        return
+    rdir = work / "reports"
+    if not list(rdir.rglob("*.pdf")):
+        brake = next(p for p in (paths["card"] / "DCIM" / "Movie" / "RO").glob("*.MP4"))
+        subprocess.run([sys.executable, "-m", "betterdashcams", "report", brake.stem, "--at", "52",
+                        "--library", str(library), "--transcripts", str(paths["transcripts"]),
+                        "--offline", "--no-clip", "-o", str(rdir),
+                        "--title", "Car pulled out (demo footage)"],
+                       check=True, cwd=ROOT, stdout=subprocess.DEVNULL)
+    pdf = next(rdir.rglob("*.pdf"))
+    subprocess.run(["pdftoppm", "-png", "-r", "110", "-f", "1", "-l", "1", "-singlefile",
+                    str(pdf), str(out / "report")], check=True)
+    print("wrote", out / "report.png")
 
 
 if __name__ == "__main__":
