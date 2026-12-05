@@ -223,7 +223,9 @@ bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --still preview.png         #
   segment's route with the part already driven, a dot that glides between GPS
   fixes, a scale bar and coordinates (bottom right), and for reels a label such
   as "Hard braking: 0.45 g, 72 -> 40 km/h" (top left). Drawn by FFmpeg's libass
-  (`ass` filter) as vector shapes, so no map tiles and no extra Python packages.
+  (`ass` filter) as vector shapes, so no map tiles are needed. FFmpeg builds
+  without libass (Homebrew's, for one) get the same overlay drawn with Pillow
+  instead (`--renderer auto|libass|pillow`, default auto).
   Single-second GPS dropouts are smoothed; a missing fix shows `--`.
 * **Speed of export**: overlays mean a re-encode. The default is 1080p
   (`--height`, never upscales; `source` keeps 4K) with libx264. `--encoder

@@ -30,6 +30,23 @@ FADE_S = 0.4
 AUDIO_ARGS = ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
 
 
+RENDERERS = ("auto", "libass", "pillow")
+
+
+def pick_renderer(want: str = "auto") -> str:
+    """libass when this FFmpeg has it (fast, crisp), else Pillow frames."""
+    from . import overlay_image
+    if want == "libass" or (want == "auto" and has_filter("ass")):
+        if not has_filter("ass"):
+            raise FFmpegError("this FFmpeg has no libass ('ass' filter); use --renderer pillow")
+        return "libass"
+    if overlay_image.available():
+        return "pillow"
+    raise FFmpegError(
+        "can't draw the overlay: this FFmpeg has no libass and Pillow isn't installed. "
+        "Run `pip install pillow`, install a full FFmpeg build, or use --overlay none.")
+
+
 @dataclass
 class EncodeOptions:
     height: int | None = 1080      # None = source height
@@ -37,6 +54,7 @@ class EncodeOptions:
     crf: int = 21                  # quality: lower = better / bigger
     preset: str = "veryfast"
     copy: bool = False             # stream copy (only without overlay / resize)
+    renderer: str = "auto"         # overlay: auto / libass / pillow
 
     def video_args(self, height: int) -> list[str]:
         if self.encoder == "h264_nvenc":
@@ -123,10 +141,12 @@ def _run(cmd: list[str], cwd: str | None, progress: ProgressFn | None) -> None:
 
 def build_command(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: EncodeOptions,
                   ass_name: str | None, fade: bool, still_at: float | None = None,
-                  ffmpeg: str = "ffmpeg") -> tuple[list[str], tuple[int, int]]:
+                  ffmpeg: str = "ffmpeg", frames: str | None = None
+                  ) -> tuple[list[str], tuple[int, int]]:
     """The ffmpeg command for one encoded segment (run it from the folder that
     holds ``ass_name``; a relative name avoids filter-path escaping, which is
-    painful with Windows drive letters)."""
+    painful with Windows drive letters). ``frames``: Pillow-drawn overlay PNGs
+    (a pattern at ``overlay_image.FPS``, or one still image) instead of ASS."""
     first = _probe(seg.pieces[0][0].path).streams
     w, h = output_size(first.width or 1920, first.height or 1080, enc.height)
     audio = still_at is None and all(_probe(c.path).streams.audio_codec for c, _, _ in seg.pieces)
@@ -135,6 +155,15 @@ def build_command(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: Enc
         cmd += ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(Path(clip.path).resolve())]
     n = len(seg.pieces)
     total = seg.duration
+    extra = n
+    if frames:
+        from .overlay_image import FPS
+        if still_at is None:
+            cmd += ["-framerate", str(FPS), "-i", frames]
+        else:
+            cmd += ["-i", frames]
+        ov_in, extra = extra, extra + 1
+    silent_in = extra
     if still_at is None and not audio:
         # Some piece has no audio: a silent track, so every reel segment has one.
         cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -148,6 +177,10 @@ def build_command(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: Enc
     vf = [f"scale={w}:{h}:flags=bicubic", "setsar=1"]
     if ass_name:
         vf.append(f"ass={ass_name}")
+    elif frames:
+        chain.append(f"{v}{','.join(vf)}[sv]")
+        v, vf = "[ov]", []
+        chain.append(f"[sv][{ov_in}:v:0]overlay=0:0:eof_action=repeat:format=auto[ov]")
     if fade and still_at is None and total > 3 * FADE_S:
         vf += [f"fade=t=in:st=0:d={FADE_S}", f"fade=t=out:st={total - FADE_S:.3f}:d={FADE_S}"]
     vf.append("format=yuv420p")
@@ -165,7 +198,7 @@ def build_command(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: Enc
     if a:
         cmd += ["-map", "[ao]"]
     else:
-        cmd += ["-map", f"{n}:a:0"]
+        cmd += ["-map", f"{silent_in}:a:0"]
     cmd += enc.video_args(h) + AUDIO_ARGS + ["-t", f"{total:.3f}", "-movflags", "+faststart",
                                             "-progress", "pipe:1", "-nostats", str(dest)]
     return cmd, (w, h)
@@ -188,18 +221,19 @@ def render_segment(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: En
     with tempfile.TemporaryDirectory(prefix="bdc-export-") as tmp:
         first = _probe(seg.pieces[0][0].path).streams
         w, h = output_size(first.width or 1920, first.height or 1080, enc.height)
-        ass = None
+        ass = frames = None
         if overlay.any:
-            if not has_filter("ass"):
-                raise FFmpegError(
-                    "this FFmpeg has no libass ('ass' filter), which draws the overlay. Install "
-                    "a full build (Windows: winget install Gyan.FFmpeg; Mac: brew install "
-                    "ffmpeg) or export with --overlay none.")
-            ass = "overlay.ass"
-            write_ass(Path(tmp) / ass, seg.samples, seg.duration, w, h, overlay, seg.label,
-                      fade=FADE_S if fade else 0.0)
+            if pick_renderer(enc.renderer) == "libass":
+                ass = "overlay.ass"
+                write_ass(Path(tmp) / ass, seg.samples, seg.duration, w, h, overlay, seg.label,
+                          fade=FADE_S if fade else 0.0)
+            else:
+                from .overlay_image import write_frames
+                at = None if still_at is None else max(0.0, min(still_at, seg.duration - 0.05))
+                frames = write_frames(tmp, seg.samples, seg.duration, w, h, overlay, seg.label,
+                                      at=at)
         cmd, size = build_command(seg, dest, overlay=overlay, enc=enc, ass_name=ass, fade=fade,
-                                  still_at=still_at, ffmpeg=ffmpeg)
+                                  still_at=still_at, ffmpeg=ffmpeg, frames=frames)
         _run(cmd, tmp, progress)
     return size
 

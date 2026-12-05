@@ -20,7 +20,15 @@ def _has_ass():
     return bool(shutil.which("ffmpeg")) and has_filter("ass")
 
 
-needs_libass = pytest.mark.skipif(not _has_ass(), reason="ffmpeg built without libass")
+def _has_pillow():
+    from betterdashcams.export.overlay_image import available
+    return bool(shutil.which("ffmpeg")) and available()
+
+
+needs_overlay = pytest.mark.skipif(not (_has_ass() or _has_pillow()),
+                                  reason="no overlay renderer (libass or Pillow)")
+RENDERERS = [pytest.param("libass", marks=pytest.mark.skipif(not _has_ass(), reason="no libass")),
+             pytest.param("pillow", marks=pytest.mark.skipif(not _has_pillow(), reason="no Pillow"))]
 
 NAMES = ["2026_1204_165400_000001F.MP4", "2026_1204_165405_000002F.MP4",
          "2026_1204_165410_000003F.MP4"]
@@ -142,7 +150,7 @@ def test_label_for_moment():
 
 
 # ------------------------------------------------------------------ end to end
-@needs_libass
+@needs_overlay
 def test_export_clip_with_overlay_across_clip_boundaries(tmp_path):
     from betterdashcams.cli import main
     lib = make_library(tmp_path / "lib")
@@ -163,21 +171,21 @@ def test_export_clip_with_overlay_across_clip_boundaries(tmp_path):
                  "--to", "2026-12-04T16:54:13"]) == 2
 
 
-@needs_libass
-def test_overlay_is_burned_in(tmp_path):
+@pytest.mark.parametrize("renderer", RENDERERS)
+def test_overlay_is_burned_in(tmp_path, renderer):
     """The same frame with and without the overlay must differ where the speed sits."""
     from betterdashcams.cli import main
     lib = make_library(tmp_path / "lib")
     a, b = tmp_path / "a.png", tmp_path / "b.png"
     base = ["export", "clip", str(lib), "--at", "2026-12-04T16:54:07", "--before", "2",
-            "--after", "2", "--still-at", "1"]
+            "--after", "2", "--still-at", "1", "--renderer", renderer]
     assert main(base + ["--still", str(a)]) == 0
     assert main(base + ["--still", str(b), "--overlay", "none"]) == 0
     assert a.read_bytes() != b.read_bytes()
 
 
-@needs_libass
-def test_export_reel_from_highlights_with_a_silent_clip(tmp_path):
+@pytest.mark.parametrize("renderer", RENDERERS)
+def test_export_reel_from_highlights_with_a_silent_clip(tmp_path, renderer):
     from betterdashcams.cli import main
     lib = make_library(tmp_path / "lib", audio=(True, True, False))
     hl = tmp_path / "hl" / "highlights.json"
@@ -185,7 +193,7 @@ def test_export_reel_from_highlights_with_a_silent_clip(tmp_path):
     hl.write_text(json.dumps(HL))
     out = tmp_path / "out" / "reel.mp4"
     rc = main(["export", "reel", str(lib), "--highlights", str(hl), "--pre", "2", "--post", "2",
-               "-o", str(out), "--units", "kmh"])
+               "-o", str(out), "--units", "kmh", "--renderer", renderer])
     assert rc == 0
     info = _probe(out)
     assert abs(float(info["format"]["duration"]) - 9.0) < 0.3     # 5 s + 4 s
@@ -230,7 +238,7 @@ def test_export_never_writes_to_the_card(tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ GUI
-@needs_libass
+@needs_overlay
 def test_export_page_lists_moments_plans_previews_and_exports(tmp_path, monkeypatch):
     import os
     import time

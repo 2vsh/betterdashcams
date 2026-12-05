@@ -14,7 +14,7 @@ from ..clips import filter_clips, parse_name, scan_card
 from ..ffmpeg import FFmpegError
 from ..highlights import cut as cutter
 from .overlay import OverlayOptions
-from .render import ENCODERS, EncodeOptions, Segment, concat, render_segment
+from .render import ENCODERS, RENDERERS, EncodeOptions, Segment, concat, render_segment
 from .telemetry import coverage, gps_source, segment_samples, top_speed
 
 KIND_TITLE = {"braking": "Hard braking", "keyword": "Said", "loud": "Loud", "locked": "Locked clip"}
@@ -39,6 +39,9 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="video encoder (default libx264; h264_nvenc = NVIDIA, "
                         "h264_videotoolbox = Mac, h264_qsv = Intel)")
     p.add_argument("--crf", type=int, default=21, help="quality, lower is better (default 21)")
+    p.add_argument("--renderer", choices=RENDERERS, default="auto",
+                   help="how the overlay is drawn: libass (FFmpeg, fastest) or pillow (for FFmpeg "
+                        "builds without libass, e.g. Homebrew's); default auto")
     p.add_argument("--copy", action="store_true",
                    help="stream copy: fast and lossless, no overlay or resize, keyframe cuts")
     p.add_argument("--camera", choices=["F", "R", "I"], help="camera (default: the moment's, else F)")
@@ -183,7 +186,7 @@ def _export(args, segments: list[Segment], dest: Path, kind: str, fade: bool) ->
         print(f"error: {e}", file=sys.stderr)
         return 2
     enc = EncodeOptions(height=HEIGHTS[args.height], encoder=args.encoder, crf=args.crf,
-                        copy=args.copy)
+                        copy=args.copy, renderer=args.renderer)
     if args.copy:
         overlay = OverlayOptions(False, False, False, False, units)
         enc.height = None
