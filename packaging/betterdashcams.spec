@@ -72,6 +72,10 @@ a = Analysis(
     hiddenimports=hidden,
     excludes=EXCLUDES,
     noarchive=False,
+    # pip as plain .py files on disk, not inside the PYZ archive: its vendored
+    # distlib looks up its Windows launcher .exe files through the module
+    # loader and fails under PyInstaller's archive loader.
+    module_collection_mode={"pip": "py"},
 )
 pyz = PYZ(a.pure)
 
