@@ -47,6 +47,14 @@ def installed(name: str) -> bool:
 def pip_install(*args: str) -> int:
     """``pip install *args`` into the right place for this install. Prints the command."""
     if not runtime.FROZEN:
+        # The installers put uv in .venv: same packages, several times faster
+        # (parallel downloads). Anything it can't do, pip gets a second try at.
+        if _has_uv():
+            cmd = [sys.executable, "-m", "uv", "pip", "install", "--python", sys.executable, *args]
+            print("  $ " + " ".join(cmd), flush=True)
+            if subprocess.call(cmd) == 0:
+                return 0
+            print("  uv could not install it; trying again with pip (slower)...", flush=True)
         cmd = [sys.executable, "-m", "pip", "install", *args]
         print("  $ " + " ".join(cmd), flush=True)
         return subprocess.call(cmd)
@@ -71,6 +79,16 @@ def pip_install(*args: str) -> int:
         return rc
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _has_uv() -> bool:
+    """uv is installed in this Python (`python -m uv` works). Off with BDC_NO_UV=1."""
+    if os.environ.get("BDC_NO_UV"):
+        return False
+    try:
+        return importlib.util.find_spec("uv") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def merge(staging: Path, target: Path) -> list[str]:

@@ -72,7 +72,9 @@ Every installer:
 1. installs Python 3.10+ and FFmpeg if they are missing (winget on Windows,
    Homebrew on macOS, apt / dnf / pacman / zypper on Linux), asking first,
 2. creates a private environment in `.venv` and installs the `bdc` command with
-   transcription and the desktop app,
+   transcription and the desktop app, using [uv](https://docs.astral.sh/uv/)
+   for parallel downloads (several times faster than pip; it falls back to pip
+   if uv can't be installed or fails),
 3. with an NVIDIA GPU (Windows and Linux), also installs the CUDA libraries
    for fast transcription (about 1 GB) and runs a quick GPU test,
 4. asks whether to install Event Search (PyTorch, a few GB),
