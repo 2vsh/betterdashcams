@@ -8,3 +8,4 @@ dist/
 out/
 transcripts/
 bdc-terminal.bat
+packaging/ffmpeg/

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .. import runtime
 from .widgets import install_copy
 
 PROGRESS_RE = re.compile(r"^\s*\[(\d+)/(\d+)\]")
@@ -67,14 +68,6 @@ def kill_tree(pid: int) -> bool:
         return False
 
 
-def console_python() -> str:
-    """The interpreter to run ``bdc`` with. On Windows the GUI runs under
-    pythonw.exe, which has no stdout, so use the python.exe next to it (Qt hides
-    its console window)."""
-    exe = Path(sys.executable)
-    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
-        return str(exe.parent / "python.exe")
-    return str(exe)
 
 
 @dataclass
@@ -126,7 +119,7 @@ class JobManager(QObject):
         self.jobs: list[Job] = []
         self.max_parallel = max_parallel
         # How to launch the CLI. Same interpreter as the GUI, so the same install.
-        self.program = program or [console_python(), "-m", "betterdashcams"]
+        self.program = program or runtime.cli_command()
         self._next_id = 1
 
     # ------------------------------------------------------------------ API

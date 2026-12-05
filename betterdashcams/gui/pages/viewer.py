@@ -27,7 +27,7 @@ from ...viewer.markers import (
 from ...viewer.timeline import Timeline, from_clips, from_combined
 from ..context import CardScan
 from ..tasks import run_bg
-from ..widgets import DataTable, PathPicker, StatGrid
+from ..widgets import DataTable, PathPicker, StatGrid, open_path
 from .base import Page
 
 try:  # QtMultimedia ships in PySide6-Addons
@@ -182,6 +182,13 @@ class ViewerPage(Page):
         self.volume.valueChanged.connect(self._apply_volume)
         self.time_label = QLabel("0:00 / 0:00")
         self.time_label.setStyleSheet("font-family: monospace;")
+        self.report_btn = QPushButton("Incident report")
+        self.report_btn.setToolTip(
+            "Make a PDF incident report for insurance at the current moment: stills before, "
+            "during and after, map, speed graph, GPS position, local + UTC time, transcript, "
+            "SHA-256 of the original clips, plus the exported clip (runs `bdc report`)")
+        self.report_btn.clicked.connect(self._incident_report)
+        tr.addWidget(self.report_btn)
         tr.addWidget(QLabel("Speed"))
         tr.addWidget(self.rate)
         tr.addWidget(self.mute)
@@ -520,6 +527,43 @@ class ViewerPage(Page):
         tl_ref = tl
         self.ctx.jobs.submit(f"Highlights {tl.start:%Y-%m-%d %H:%M}", args,
                              on_finish=lambda job: tl_ref is self.tl and self._load_data())
+
+    def report_args(self, t: float | None = None) -> list[str] | None:
+        """`bdc report` arguments for trip time ``t`` (default: now)."""
+        if not self.tl or not self.tl.segments:
+            return None
+        seg, into = self.tl.locate(self._now() if t is None else t)
+        src = seg.source if seg.source and Path(seg.source).is_file() else None
+        # Without the original file (a combined video whose clips are gone from the
+        # card) the clip name is looked up in the footage library.
+        args = ["report", str(src) if src else seg.name, "--at", f"{into:.2f}"]
+        if self.transcripts.path() and Path(self.transcripts.path()).is_dir():
+            args += ["--transcripts", self.transcripts.path()]
+        return args
+
+    def _incident_report(self) -> None:
+        args = self.report_args()
+        if args is None:
+            QMessageBox.information(self, "No trip", "Open a trip first, then move to the moment "
+                                    "the report is about.")
+            return
+        if self.player and self.player.playing:
+            self.player.pause()
+        t = self._now()
+        wall = self.tl.wall_at(t)
+        label = f"Incident report {wall:%Y-%m-%d %H:%M:%S}" if wall else "Incident report"
+
+        def done(job):
+            folder = next((ln.split("Folder: ", 1)[1].strip() for ln in reversed(job.log)
+                           if ln.startswith("Folder: ")), None)
+            if job.state == "done" and folder:
+                self.ctx.status.emit(f"Incident report written to {folder}")
+                open_path(folder)
+            elif job.state == "failed":
+                self.ctx.status.emit("Incident report failed; see Jobs for the log")
+
+        self.ctx.jobs.submit(label, args, on_finish=done)
+        self.ctx.status.emit(f"{label}: started (see Jobs)")
 
     def _lanes_changed(self, *_):
         lanes = [l for l, cb in self.lane_boxes.items() if cb.isChecked()]

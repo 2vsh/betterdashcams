@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 
@@ -132,7 +133,11 @@ class MainWindow(QMainWindow):
         self.pages[i].on_shown()
 
     def _env_text(self) -> str:
-        ff = "ffmpeg ✓" if shutil.which("ffmpeg") else "<span style='color:#c33'>ffmpeg missing</span>"
+        from .. import runtime
+        ffp = shutil.which("ffmpeg")
+        bundled = bool(ffp) and any(str(d) in ffp for d in runtime.ffmpeg_dirs())
+        ff = (f"ffmpeg ✓{' (bundled)' if bundled else ''}" if ffp
+              else "<span style='color:#c33'>ffmpeg missing</span>")
         fp = "ffprobe ✓" if shutil.which("ffprobe") else "<span style='color:#c33'>ffprobe missing</span>"
         py = f"Python {sys.version_info.major}.{sys.version_info.minor}"
         return f"{ff} · {fp} · {py}"
@@ -170,4 +175,10 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationName("betterdashcams")
     win = MainWindow()
     win.show()
+    if os.environ.get("BDC_SMOKE_TEST"):  # packaging/build.py: open every page, then quit
+        def visit_all():
+            for i in range(win.nav.count()):
+                win.nav.setCurrentRow(i)
+            QTimer.singleShot(500, app.quit)
+        QTimer.singleShot(500, visit_all)
     return app.exec()

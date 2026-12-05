@@ -10,6 +10,7 @@ from .export import ExportPage
 from .importer import ImportPage
 from .map import MapPage
 from .search import SearchPage
+from .stats import StatsPage
 from .transcribe import TranscribePage
 from .viewer import ViewerPage
 
@@ -22,4 +23,5 @@ PAGES = [
     SearchPage,
     MapPage,
     ExportPage,
+    StatsPage,
 ]
