@@ -1,0 +1,162 @@
+@echo off
+setlocal EnableExtensions
+title betterdashcams installer
+cd /d "%~dp0"
+set "ROOT=%~dp0"
+if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+set "VENV=%ROOT%\.venv"
+
+echo.
+echo  ===  betterdashcams installer  ===
+echo.
+echo  This will:
+echo    1. Install Python 3.12 and FFmpeg with winget if they are missing
+echo    2. Create a private Python environment in "%VENV%"
+echo    3. Install bdc with transcription, plus GPU support if an NVIDIA card is found
+echo    4. Add bdc to your PATH so you can type "bdc" in any new terminal
+echo.
+pause
+
+where winget >nul 2>nul
+if errorlevel 1 (
+    set "HAVE_WINGET="
+) else (
+    set "HAVE_WINGET=1"
+)
+
+rem ---------------------------------------------------------------- Python
+call :find_python
+if defined PY goto :have_python
+if not defined HAVE_WINGET goto :no_winget_python
+echo [1/4] Python 3.10+ not found. Installing Python 3.12 with winget...
+winget install -e --id Python.Python.3.12 --scope user --accept-source-agreements --accept-package-agreements
+call :refresh_path
+call :find_python
+if defined PY goto :have_python
+if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "PY="%LOCALAPPDATA%\Programs\Python\Python312\python.exe""
+if defined PY goto :have_python
+echo.
+echo  Python was installed but could not be found yet. Close this window and
+echo  run install.bat again.
+goto :fail
+
+:no_winget_python
+echo  Python 3.10 or newer is required and winget is not available.
+echo  Install Python 3.12 from https://www.python.org/downloads/windows/
+echo  ^(tick "Add python.exe to PATH"^), then run install.bat again.
+goto :fail
+
+:have_python
+for /f "delims=" %%V in ('"%PY% -c "import sys; print(sys.version.split()[0])""') do set "PYVER=%%V"
+echo [1/4] Using Python %PYVER%: %PY%
+
+rem ---------------------------------------------------------------- FFmpeg
+where ffmpeg >nul 2>nul
+if not errorlevel 1 goto :have_ffmpeg
+if not defined HAVE_WINGET goto :no_winget_ffmpeg
+echo [2/4] FFmpeg not found. Installing FFmpeg with winget...
+winget install -e --id Gyan.FFmpeg --accept-source-agreements --accept-package-agreements
+call :refresh_path
+where ffmpeg >nul 2>nul
+if not errorlevel 1 goto :have_ffmpeg
+echo  FFmpeg was installed but is not on PATH yet. It will work after you open
+echo  a new terminal. Continuing...
+goto :ffmpeg_done
+
+:no_winget_ffmpeg
+echo  FFmpeg was not found and winget is not available.
+echo  Download it from https://www.gyan.dev/ffmpeg/builds/ and add its bin folder
+echo  to PATH. Continuing with the Python part...
+goto :ffmpeg_done
+
+:have_ffmpeg
+echo [2/4] FFmpeg found.
+:ffmpeg_done
+
+rem ---------------------------------------------------------------- venv + package
+rem (no parenthesised blocks around paths: the folder name may contain parentheses)
+if exist "%VENV%\Scripts\python.exe" goto :have_venv
+echo [3/4] Creating environment in .venv
+%PY% -m venv "%VENV%"
+if errorlevel 1 goto :fail
+goto :venv_done
+:have_venv
+echo [3/4] Reusing existing environment in .venv
+:venv_done
+set "VPY=%VENV%\Scripts\python.exe"
+"%VPY%" -m pip install --upgrade pip
+if errorlevel 1 goto :fail
+
+set "EXTRAS=transcribe"
+where nvidia-smi >nul 2>nul
+if errorlevel 1 goto :no_gpu
+echo        NVIDIA GPU detected:
+nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+echo        Installing CUDA 12 / cuDNN 9 libraries for GPU transcription ^(about 1 GB^).
+set "EXTRAS=transcribe,gpu"
+goto :pip_install
+:no_gpu
+echo        No NVIDIA GPU found. Transcription will run on the CPU.
+:pip_install
+"%VPY%" -m pip install -e "%ROOT%[%EXTRAS%]"
+if errorlevel 1 goto :fail
+
+rem ---------------------------------------------------------------- PATH
+echo [4/4] Adding bdc to your user PATH
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$d = $env:VENV + '\Scripts'; $p = [Environment]::GetEnvironmentVariable('Path','User'); if (-not $p) { $p = '' };" ^
+  "if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $d).TrimStart(';'), 'User'); 'Added ' + $d } else { 'Already on PATH' }"
+
+rem Double-clickable terminal with bdc ready to go.
+set "TERM_BAT=%ROOT%\bdc-terminal.bat"
+> "%TERM_BAT%" echo @echo off
+>>"%TERM_BAT%" echo set "PATH=%VENV%\Scripts;%%LOCALAPPDATA%%\Microsoft\WinGet\Links;%%PATH%%"
+>>"%TERM_BAT%" echo cd /d "%%USERPROFILE%%"
+>>"%TERM_BAT%" echo bdc --help
+>>"%TERM_BAT%" echo cmd /k
+
+echo.
+echo  Checking the install...
+"%VENV%\Scripts\bdc.exe" --version
+if errorlevel 1 goto :fail
+if not "%EXTRAS%"=="transcribe,gpu" goto :checked
+echo  Testing GPU transcription ^(downloads the 75 MB "tiny" model once^)...
+"%VPY%" -c "import sys, betterdashcams.transcribe.engine as e; sys.exit(e.gpu_selftest())"
+:checked
+
+echo.
+echo  ===  Done  ===
+echo.
+echo  Open a NEW terminal ^(or double-click bdc-terminal.bat^) and try:
+echo.
+echo     bdc trips E:\
+echo     bdc combine E:\ -o "%%USERPROFILE%%\Videos\dashcam"
+echo     bdc transcribe E:\ -o "%%USERPROFILE%%\Videos\dashcam\transcripts"
+echo.
+echo  ^(E:\ is your SD card's drive letter.^) The first transcription downloads
+echo  the Whisper model ^(a few hundred MB^). With an RTX card, try --model large-v3.
+echo  To update later: git pull, then run install.bat again.
+echo.
+pause
+exit /b 0
+
+:fail
+echo.
+echo  Install did not finish. Scroll up for the error.
+echo.
+pause
+exit /b 1
+
+rem ---------------------------------------------------------------- helpers
+:find_python
+set "PY="
+for %%C in ("py -3.12" "py -3.11" "py -3.13" "py -3" "python") do (
+    if not defined PY (
+        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=%%~C"
+    )
+)
+exit /b 0
+
+:refresh_path
+for /f "usebackq delims=" %%P in (`powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"`) do set "PATH=%%P;%LOCALAPPDATA%\Microsoft\WinGet\Links"
+exit /b 0

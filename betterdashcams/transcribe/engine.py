@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from .audio import SAMPLE_RATE, load_audio
 
@@ -31,7 +34,27 @@ class Settings:
     keep_noise: bool = False  # keep low-confidence / hallucination-looking segments
 
 
+def _add_nvidia_dll_dirs() -> None:
+    """Let CTranslate2 find the CUDA 12 / cuDNN 9 DLLs from the pip `[gpu]` extra.
+
+    On Windows `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` puts the DLLs in
+    site-packages/nvidia/*/bin, which is not on the DLL search path by default.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import nvidia  # namespace package from the nvidia-* wheels
+    except ImportError:
+        return
+    dirs = [p / "bin" for root in nvidia.__path__ for p in Path(root).iterdir() if (p / "bin").is_dir()]
+    if dirs:
+        os.environ["PATH"] = os.pathsep.join(map(str, dirs)) + os.pathsep + os.environ.get("PATH", "")
+        for d in dirs:
+            os.add_dll_directory(str(d))
+
+
 def load_model(s: Settings):
+    _add_nvidia_dll_dirs()
     try:
         from faster_whisper import WhisperModel
     except ImportError as e:  # pragma: no cover - exercised manually
@@ -94,3 +117,22 @@ def transcribe_audio(model, audio, s: Settings) -> dict:
 
 def transcribe_clip(model, path: str, s: Settings) -> dict:
     return transcribe_audio(model, load_audio(path), s)
+
+
+def gpu_selftest() -> int:
+    """Load the tiny Whisper model on CUDA and transcribe 1 s of silence.
+
+    Used by install.bat to prove cuBLAS/cuDNN actually load. Returns 0 on success.
+    """
+    _add_nvidia_dll_dirs()
+    try:
+        import numpy as np
+        from faster_whisper import WhisperModel
+
+        model = WhisperModel("tiny", device="cuda", compute_type="float16")
+        list(model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="en")[0])
+    except Exception as e:  # noqa: BLE001 - report anything to the installer
+        print(f"  GPU check failed, run bdc transcribe with --device cpu. ({e})")
+        return 1
+    print("  GPU check passed: transcription will run on your NVIDIA card.")
+    return 0
