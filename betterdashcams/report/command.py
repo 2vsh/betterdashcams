@@ -6,7 +6,7 @@ import csv
 import shutil
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..ffmpeg import FFmpegError, require
@@ -86,8 +86,7 @@ def make_report(args) -> Path:
     step(1, "finding the clips")
     m = find_moment(args.clip, args.at, time=when, library=args.library, card=args.card,
                     camera=args.camera)
-    moment = m.clip.start.timestamp() + m.offset
-    stamp = datetime.fromtimestamp(moment)
+    stamp = m.clip.start + timedelta(seconds=m.offset)
     root = args.out or default_out(m)
     folder = root / f"Incident_{stamp:%Y-%m-%d_%H%M%S}"
     n = 2

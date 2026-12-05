@@ -76,7 +76,9 @@ def test_main_window_scans_card(app, tmp_path):
     win.ctx.set_card(str(card))
     assert wait(app, lambda: win.ctx.scan is not None)
     assert len(win.ctx.scan.videos) == 4  # AppleDouble file ignored
-    card_page, combine_page = win.pages[0], win.pages[1]
+    from betterdashcams.gui.pages import CardPage, CombinePage
+    card_page = next(p for p in win.pages if isinstance(p, CardPage))
+    combine_page = next(p for p in win.pages if isinstance(p, CombinePage))
     assert card_page.clips.rowCount() == 4
     assert [t.index for t in combine_page.trips] == [1, 2]
     assert combine_page.trips[0].locked_count == 1
@@ -88,7 +90,7 @@ def test_main_window_scans_card(app, tmp_path):
     combine_page._combine(selected=True, dry=True)
     job = win.ctx.jobs.jobs[-1]
     assert job.args[:2] == ["combine", str(card)]
-    assert "--dry-run" in job.args and job.args[job.args.index("--trip") + 1] == "1"
+    assert "--dry-run" in job.args and job.args[job.args.index("--trip") + 1] == combine_page.trips[0].label
     assert wait(app, lambda: job.finished is not None)
     win.close()
 
@@ -247,4 +249,60 @@ def test_viewer_incident_report_args(app, tmp_path):
     seg = page.tl.segments[1]
     args = page.report_args(seg.offset + 12.5)
     assert args[:4] == ["report", str(seg.source), "--at", "12.50"]
+    win.close()
+
+
+def test_import_page_auto_imports_and_checks(app, tmp_path, monkeypatch):
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.importer import ImportPage
+    from betterdashcams.importer import volumes
+    from betterdashcams.library import Library
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    card = make_card(tmp_path / "card")
+    lib_root = tmp_path / "lib"
+    win = MainWindow()
+    page = next(p for p in win.pages if isinstance(p, ImportPage))
+    page.watch.setChecked(False)
+    app.processEvents()  # let the first card poll start
+    assert wait(app, lambda: not page.polling)
+    page.library.set_path(str(lib_root))
+    page.reserve.setValue(0)
+    page.auto.setChecked(True)
+    for box in (page.do_combine, page.do_transcribe, page.do_highlights):
+        box.setChecked(False)
+    before = sorted((p, p.stat().st_mtime) for p in card.rglob("*"))
+
+    vol = volumes.Volume(card, "CARD")
+    page._cards_found([vol], {str(card)})  # as if the card was just plugged in
+    assert wait(app, lambda: not page.importing and Library(lib_root).history(), timeout=60)
+    lib = Library(lib_root)
+    assert len(lib.clips()) == 4
+    assert "Import ok" in page.banner.text(), page.banner.text()
+    assert sorted((p, p.stat().st_mtime) for p in card.rglob("*")) == before
+    # Still plugged in: no second import.
+    jobs = len(win.ctx.jobs.jobs)
+    page._cards_found([vol], {str(card)})
+    app.processEvents()
+    assert len(win.ctx.jobs.jobs) == jobs, [(j.title, j.args) for j in win.ctx.jobs.jobs]
+
+    assert wait(app, lambda: page.plans.get(str(card)) is not None)
+    assert page.card_table.rowCount() == 1
+    page.card_table.selectRow(0)
+    page._check_selected()
+    assert wait(app, lambda: str(card) in page.checks, timeout=60)
+    assert "safe to wipe" in page.banner.text()
+    assert wait(app, lambda: page.history.rowCount() == 2)
+
+    # Follow-up jobs are queued for new footage.
+    page.do_combine.setChecked(True)
+    (card / "DCIM/Movie/2026_1205_080000_034300F.MP4").write_bytes(b"n" * 10)
+    win.ctx.jobs.program = [sys.executable, "-m", "betterdashcams"]
+    page._import(vol)
+    assert wait(app, lambda: any(j.title == "Combine 2026-12-05" for j in win.ctx.jobs.jobs),
+                timeout=60)
+    for j in win.ctx.jobs.active():
+        win.ctx.jobs.cancel(j)
+    assert wait(app, lambda: not win.ctx.jobs.running())
     win.close()
