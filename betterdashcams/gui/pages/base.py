@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from ..context import AppContext, CardScan
 
@@ -22,6 +23,7 @@ class Page(QWidget):
 
     title = "Page"
     description = ""
+    help_button = True  # "?" in the header opens this page's Help topic (help_topics.py)
 
     def __init__(self, ctx: AppContext, parent=None):
         super().__init__(parent)
@@ -32,7 +34,14 @@ class Page(QWidget):
             head = QLabel(f"<b style='font-size:14pt'>{self.title}</b>&nbsp;&nbsp; "
                           f"<span style='color:gray'>{self.description}</span>")
             head.setWordWrap(True)
-            self.layout_.addWidget(head)
+            row = QHBoxLayout()
+            row.addWidget(head, 1)
+            if self.help_button:
+                q = QToolButton(text="?")
+                q.setToolTip(f"Help for {self.title} (F1)")
+                q.clicked.connect(lambda: ctx.show_help(self.title))
+                row.addWidget(q, 0, Qt.AlignTop)
+            self.layout_.addLayout(row)
         ctx.card_scanned.connect(self.on_card_scanned)
         ctx.card_changed.connect(self.on_card_changed)
 
