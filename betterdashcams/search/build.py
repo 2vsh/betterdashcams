@@ -90,12 +90,8 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
                 import numpy as np
                 emb = np.concatenate(embs)
                 emb_s = time.monotonic() - t1
-                duration = f.times[-1] + step
-                try:
-                    from ..ffmpeg import probe
-                    duration = probe(it.path).duration
-                except Exception:
-                    pass
+                from ..library import clip_duration
+                duration = clip_duration(it.path) or f.times[-1] + step
                 speed_s, braking = gps_info(it.path, int(math.ceil(duration)) + 1)
                 speed = [speed_s[int(t)] if int(t) < len(speed_s) else float("nan") for t in f.times]
                 write_entry(index_dir, it.stem, {
