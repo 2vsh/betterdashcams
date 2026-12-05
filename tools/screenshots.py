@@ -1,0 +1,267 @@
+"""Render the README screenshots offscreen from a generated demo card.
+
+    python tools/screenshots.py                 # -> docs/screenshots/*.png
+    python tools/screenshots.py --out /tmp/shots --keep /tmp/demo
+
+Needs the gui extra (PySide6) and FFmpeg. On a headless Linux box also
+``libegl1 libgl1 libxkbcommon0 libfontconfig1``. Uses its own settings and
+cache, so your own app settings are left alone. Map tiles are off (the shots
+must not depend on the network), so routes are drawn on the plain grid.
+
+Event Search needs PyTorch and a model, so its shot uses an index of the demo
+frames with placeholder embeddings and a hand-made result list: it shows the
+page, not real search quality.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import demo_card  # noqa: E402  (tools/ is on sys.path when run as a script)
+
+SIZE = (1440, 900)
+
+
+def wait(app, cond, timeout=30.0) -> bool:
+    end = time.time() + timeout
+    while time.time() < end and not cond():
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+    return bool(cond())
+
+
+def settle(app, seconds=0.4) -> None:
+    end = time.time() + seconds
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.02)
+
+
+def save(win, out: Path, name: str, video_patch=None) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPainter
+    pix = win.grab()
+    if video_patch is not None:  # offscreen Qt draws video widgets black
+        widget, image = video_patch
+        r = widget.rect()
+        top_left = widget.mapTo(win, r.topLeft())
+        scaled = image.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p = QPainter(pix)
+        p.fillRect(top_left.x(), top_left.y(), r.width(), r.height(), 0)
+        p.drawImage(top_left.x() + (r.width() - scaled.width()) // 2,
+                    top_left.y() + (r.height() - scaled.height()) // 2, scaled)
+        p.end()
+    out.mkdir(parents=True, exist_ok=True)
+    pix.save(str(out / f"{name}.png"))
+    print("wrote", out / f"{name}.png")
+
+
+def build_search_index(paths: dict, index_dir: Path) -> None:
+    """Index the evening drive with real thumbnails and placeholder embeddings."""
+    import numpy as np
+
+    from betterdashcams.clips import scan_card
+    from betterdashcams.search.index import write_entry
+    from betterdashcams.search.models import DEFAULT_EMBED_MODEL
+    rng = np.random.default_rng(1)
+    for c in scan_card(paths["card"]):
+        if c.start.hour != 17:
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(c.path), "-vf", "fps=1,scale=256:-2",
+                            "-q:v", "5", f"{td}/%03d.jpg"], check=True)
+            thumbs = [p.read_bytes() for p in sorted(Path(td).glob("*.jpg"))]
+        n = len(thumbs)
+        emb = rng.normal(size=(n, 16)).astype(np.float32)
+        emb /= np.linalg.norm(emb, axis=1, keepdims=True)
+        write_entry(index_dir, c.path.stem,
+                    {"source": str(c.path), "start": c.start.isoformat(), "model": DEFAULT_EMBED_MODEL,
+                     "step": 1.0, "mode": "keyframes", "kind": c.kind, "locked": c.locked, "braking": []},
+                    times=[float(i) for i in range(n)], emb=emb, speed=[40.0] * n, thumbs=thumbs)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", default=str(ROOT / "docs" / "screenshots"))
+    ap.add_argument("--keep", help="folder for the demo card (reused if it exists)")
+    args = ap.parse_args()
+    out = Path(args.out)
+
+    work = Path(args.keep) if args.keep else Path(tempfile.mkdtemp(prefix="bdc-shots-"))
+    if (work / "card").is_dir():
+        paths = {k: work / k for k in ("card", "transcripts", "highlights")}
+    else:
+        print("making demo card in", work)
+        paths = demo_card.make(work)
+    os.environ["BDC_CACHE_DIR"] = str(work / "cache")
+    os.environ["BDC_LIBRARY"] = str(work / "no-library")
+    index_dir = work / "search-index"
+    if not index_dir.is_dir():
+        build_search_index(paths, index_dir)
+
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    app.setOrganizationName("betterdashcams-screenshots")
+    app.setApplicationName("betterdashcams-screenshots")
+    s = QSettings()
+    s.clear()
+    s.setValue("transcribe/out", str(paths["transcripts"]))
+    s.setValue("highlights/out", str(paths["highlights"]))
+    s.setValue("search/index", str(index_dir))
+    s.setValue("map/tiles", "false")
+    s.setValue("combine/output", str(work / "combined"))
+    s.setValue("map/places", json.dumps([
+        {"name": "Home", "lat": demo_card.HOME[0], "lon": demo_card.HOME[1], "radius_m": 300},
+        {"name": "Work", "lat": demo_card.WORK[0], "lon": demo_card.WORK[1], "radius_m": 300}]))
+    s.sync()
+
+    # Pretend the search packages are installed (the shot shows the page, not torch).
+    from betterdashcams.gui.search_service import service
+    service().missing = lambda: []
+
+    from betterdashcams.gui.app import MainWindow
+    win = MainWindow()
+    win.resize(*SIZE)
+    win.show()
+    win.ctx.set_card(str(paths["card"]))
+    assert wait(app, lambda: win.ctx.scan is not None), "card scan timed out"
+    page = {p.title: p for p in win.pages}
+
+    # ---------------------------------------------------------------- Card
+    win.show_page("Card")
+    settle(app)
+    save(win, out, "card")
+
+    # ---------------------------------------------------------------- Trips & Combine
+    win.show_page("Trips & Combine")
+    settle(app, 1.0)
+    combine = page["Trips & Combine"]
+    table = combine.table
+    # Combine the first two trips for real, so the Jobs panel shows a finished job.
+    table.selectRow(0)
+    from PySide6.QtCore import QItemSelectionModel as Sel
+    table.selectionModel().select(table.model().index(1, 0), Sel.Select | Sel.Rows)
+    combine._combine(selected=True)
+    assert wait(app, lambda: win.ctx.jobs.jobs and not win.ctx.jobs.active(), 120), "combine hung"
+    settle(app, 1.0)
+    table.selectRow(2)
+    jp = win.jobs_panel
+    if hasattr(jp, "table") and jp.table.rowCount():
+        jp.table.selectRow(0)
+    settle(app)
+    save(win, out, "combine")
+
+    # ---------------------------------------------------------------- Transcribe
+    win.show_page("Transcribe")
+    tr = page["Transcribe"]
+    settle(app, 1.0)
+    if hasattr(tr, "query"):
+        tr.query.setText("watch|light|go")
+        tr.regex.setChecked(True)
+    settle(app, 1.0)
+    save(win, out, "transcribe")
+
+    # ---------------------------------------------------------------- Trip Viewer
+    viewer = page["Trip Viewer"]
+    win.show_page("Trip Viewer")
+    i = next(i for i in range(viewer.trip_box.count())
+             if viewer.trip_box.itemData(i) and "17:21" in viewer.trip_box.itemText(i))
+    viewer.trip_box.setCurrentIndex(i)
+    viewer._trip_chosen()
+    assert wait(app, lambda: viewer.tl is not None and viewer.data.markers, 60), "trip didn't load"
+    brake = next((m for m in viewer.data.markers if m.lane == "brake"), None)
+    viewer._seek(max(0.0, (brake.t if brake else 200) - 2))
+    patch = None
+    if viewer.player is not None:
+        sink = lambda: viewer.player.active.player.videoSink()  # noqa: E731
+        wait(app, lambda: sink().videoFrame().isValid(), 15)
+        settle(app, 1.0)
+        frame = sink().videoFrame()
+        if frame.isValid():
+            patch = (viewer.player.view, frame.toImage())
+    settle(app, 0.5)
+    save(win, out, "trip-viewer", patch)
+
+    # ---------------------------------------------------------------- Event Search
+    search = page["Event Search"]
+    win.show_page("Event Search")
+    from betterdashcams.search.index import Index
+    from betterdashcams.search.query import Moment
+    search.index = Index(index_dir)
+    src = {x.stem: x for x in search.index.sources}
+    picks = [  # stem suffix, offset, score, said, braking, recheck answer
+        ("004214F", 52.0, 0.172, "Whoa, watch out!", "0.37 g, 58 -> 19 km/h",
+         "Yes: a car pulls out from the right and the camera car brakes."),
+        ("004212F", 34.0, 0.151, "", "", "Yes: a car crosses ahead at the junction."),
+        ("004216F", 12.0, 0.139, "", "", "No: the road ahead is clear."),
+        ("004213F", 40.0, 0.131, "", "", ""),
+        ("004211F", 25.0, 0.124, "", "", ""),
+        ("004215F", 48.0, 0.118, "", "", ""),
+    ]
+    moments = []
+    for rank, (suffix, off, score, said, braking, answer) in enumerate(picks, 1):
+        stem = next(k for k in src if k.endswith(suffix))
+        sr = src[stem]
+        start = dt.datetime.fromisoformat(sr.meta["start"])
+        m = Moment(query="car pulling out in front of me", source=sr.path, stem=stem,
+                   offset=off, start=off - 2, end=off + 3, score=score, raw_score=score,
+                   prob=min(0.99, score * 4), rank=rank, frame=int(off),
+                   time=(start + dt.timedelta(seconds=off)).isoformat(),
+                   speed_kmh=[19.0, 34.0, 52.0, 47.0, 0.0, 55.0][rank - 1],
+                   locked=suffix == "004214F", kind="drive", clip_source=sr.path, clip_offset=off,
+                   braking=braking, said=said)
+        if answer:
+            m.recheck = {"yes": 0.93 if answer.startswith("Yes") else 0.08, "answer": answer,
+                         "model": "Qwen/Qwen3-VL-2B-Instruct"}
+        moments.append(m)
+    search._check_deps()
+    search._stats()
+    search.moments = moments
+    search.last_query = moments[0].query
+    search.query.setText(moments[0].query)
+    search._show()
+    if search.gallery.count():
+        search.gallery.setCurrentRow(0)
+    search._set_status("“car pulling out in front of me”: 6 moments in 0.04 s, re-checked by "
+                       "Qwen3-VL 2B (demo footage)")
+    settle(app, 0.8)
+    save(win, out, "search")
+
+    # ---------------------------------------------------------------- Map
+    mp = page["Map"]
+    win.show_page("Map")
+    assert wait(app, lambda: len(getattr(mp, "routes", [])) >= 3, 60), "map didn't load"
+    from PySide6.QtCore import QDate
+    mp.since.setDate(QDate(2026, 12, 1))
+    mp.until.setDate(QDate(2026, 12, 31))
+    settle(app, 0.5)
+    mp._fit_shown()
+    settle(app, 0.8)
+    save(win, out, "map")
+
+    # ---------------------------------------------------------------- Help
+    win.show_page("Trip Viewer")
+    win.show_help()
+    settle(app, 0.5)
+    save(win, out, "help")
+
+    win.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
