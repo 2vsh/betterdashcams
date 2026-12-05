@@ -124,3 +124,29 @@ def test_job_cancel_kills_children(app):
         except OSError:
             return True
     assert wait(app, gone, timeout=5)
+
+
+def test_scan_reports_progress(app, tmp_path):
+    from betterdashcams.gui.context import AppContext
+    card = make_card(tmp_path / "card")
+    ctx = AppContext()
+    seen, failed = [], []
+    ctx.scan_progress.connect(lambda d, t, m: seen.append((d, t, m)))
+    ctx.scan_failed.connect(failed.append)
+    ctx.set_card(str(card))
+    assert wait(app, lambda: ctx.scan is not None)
+    assert seen[0][1] == 0  # starts as "busy" while listing folders
+    assert seen[-1][:2] == (4, 4)  # ends on every file read
+    assert not failed and not ctx.scanning
+
+
+def test_empty_or_missing_card_does_not_hang(app, tmp_path):
+    from betterdashcams.gui.app import MainWindow
+    win = MainWindow()
+    win.ctx.set_card(str(tmp_path / "nope"))
+    assert not win.ctx.scanning and win.scan_bar.isHidden()
+    assert "not found" in win.statusBar().currentMessage()
+    win.ctx.set_card("")
+    assert not win.ctx.scanning
+    assert "No card selected" in win.statusBar().currentMessage()
+    win.close()

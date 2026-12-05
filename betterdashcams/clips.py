@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 VIDEO_EXTS = {".mp4", ".mov", ".ts", ".avi"}
 PHOTO_EXTS = {".jpg", ".jpeg"}
@@ -139,7 +139,8 @@ def find_dcim(root: str | os.PathLike) -> Path:
     return root
 
 
-def scan_card(root: str | os.PathLike, *, photos: bool = False) -> list[Clip]:
+def scan_card(root: str | os.PathLike, *, photos: bool = False,
+              progress: Callable[[int, str], None] | None = None) -> list[Clip]:
     """Return every recognised clip under ``root`` in recording order
     (start time, see ``sort_recording_order`` for clock changes).
 
@@ -148,11 +149,17 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False) -> list[Clip]:
     in both the loop folder and RO, one copy is kept and it is marked locked if
     either copy is locked (the loop folder is walked before RO, so "first
     found" alone would drop the lock).
+
+    ``progress(files_seen, folder)`` is called after each folder is listed.
     """
     base = find_dcim(root)
     found: dict[tuple[int, str, bool], Clip] = {}
+    seen = 0
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        seen += len(filenames)
+        if progress:
+            progress(seen, dirpath)
         for name in sorted(filenames):
             if name.startswith("."):
                 continue

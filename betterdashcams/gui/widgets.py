@@ -84,6 +84,14 @@ class StatGrid(QFrame):
         self.columns = columns
 
     def set_items(self, items: Sequence[tuple[str, object]]) -> None:
+        items = list(items)
+        # Same keys as last time: just update the text (cheap, no flicker).
+        if [k for k, _ in items] == getattr(self, "_keys", None):
+            for (_, v), label in zip(items, self._values):
+                label.setText(f"<b>{v}</b>")
+            return
+        self._keys = [k for k, _ in items]
+        self._values = []
         while self.grid.count():
             w = self.grid.takeAt(0).widget()
             if w:
@@ -95,6 +103,7 @@ class StatGrid(QFrame):
             key.setStyleSheet("color: palette(placeholder-text);")
             val = QLabel(f"<b>{v}</b>")
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self._values.append(val)
             self.grid.addWidget(key, r, c * 2, Qt.AlignRight)
             self.grid.addWidget(val, r, c * 2 + 1, Qt.AlignLeft)
         self.grid.setColumnStretch(self.columns * 2, 1)
