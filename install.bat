@@ -12,8 +12,9 @@ echo.
 echo  This will:
 echo    1. Install Python 3.12 and FFmpeg with winget if they are missing
 echo    2. Create a private Python environment in "%VENV%"
-echo    3. Install bdc with transcription, plus GPU support if an NVIDIA card is found
-echo    4. Add bdc to your PATH so you can type "bdc" in any new terminal
+echo    3. Install bdc with transcription and the desktop app, plus GPU support
+echo       if an NVIDIA card is found
+echo    4. Add bdc to your PATH and put a "Betterdashcams" shortcut on the desktop
 echo.
 pause
 
@@ -87,13 +88,13 @@ set "VPY=%VENV%\Scripts\python.exe"
 "%VPY%" -m pip install --upgrade pip
 if errorlevel 1 goto :fail
 
-set "EXTRAS=transcribe"
+set "EXTRAS=transcribe,gui"
 where nvidia-smi >nul 2>nul
 if errorlevel 1 goto :no_gpu
 echo        NVIDIA GPU detected:
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 echo        Installing CUDA 12 / cuDNN 9 libraries for GPU transcription ^(about 1 GB^).
-set "EXTRAS=transcribe,gpu"
+set "EXTRAS=transcribe,gui,gpu"
 goto :pip_install
 :no_gpu
 echo        No NVIDIA GPU found. Transcription will run on the CPU.
@@ -115,11 +116,19 @@ set "TERM_BAT=%ROOT%\bdc-terminal.bat"
 >>"%TERM_BAT%" echo bdc --help
 >>"%TERM_BAT%" echo cmd /k
 
+rem Desktop + Start menu shortcuts to the GUI (bdc-gui.exe opens without a console).
+echo        Creating "Betterdashcams" shortcuts on the desktop and in the Start menu
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$t = $env:VENV + '\Scripts\bdc-gui.exe'; $ws = New-Object -ComObject WScript.Shell;" ^
+  "foreach ($d in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {" ^
+  "  $s = $ws.CreateShortcut((Join-Path $d 'Betterdashcams.lnk')); $s.TargetPath = $t;" ^
+  "  $s.WorkingDirectory = $env:USERPROFILE; $s.Description = 'Dashcam footage tools'; $s.Save() }"
+
 echo.
 echo  Checking the install...
 "%VENV%\Scripts\bdc.exe" --version
 if errorlevel 1 goto :fail
-if not "%EXTRAS%"=="transcribe,gpu" goto :checked
+if not "%EXTRAS%"=="transcribe,gui,gpu" goto :checked
 echo  Testing GPU transcription ^(downloads the 75 MB "tiny" model once^)...
 "%VPY%" -c "import sys, betterdashcams.transcribe.engine as e; sys.exit(e.gpu_selftest())"
 :checked
@@ -127,8 +136,11 @@ echo  Testing GPU transcription ^(downloads the 75 MB "tiny" model once^)...
 echo.
 echo  ===  Done  ===
 echo.
-echo  Open a NEW terminal ^(or double-click bdc-terminal.bat^) and try:
+echo  Double-click "Betterdashcams" on your desktop to open the app.
 echo.
+echo  Or open a NEW terminal ^(or double-click bdc-terminal.bat^) and try:
+echo.
+echo     bdc gui
 echo     bdc trips E:\
 echo     bdc combine E:\ -o "%%USERPROFILE%%\Videos\dashcam"
 echo     bdc transcribe E:\ -o "%%USERPROFILE%%\Videos\dashcam\transcripts"

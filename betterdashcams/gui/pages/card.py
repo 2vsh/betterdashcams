@@ -1,0 +1,124 @@
+"""Card overview: what is on the card, per day and per clip."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QSplitter, QVBoxLayout, QWidget
+
+from ...combine.trips import DEFAULT_GAP_SECONDS, group_trips
+from ..context import CardScan
+from ..widgets import DataTable, StatGrid, human_size, open_path
+from .base import Page
+
+
+class CardPage(Page):
+    title = "Card"
+    description = "Everything found on the card. Double-click a clip to play it."
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(ctx, parent)
+        self.stats = StatGrid(columns=4)
+        self.stats.set_items([("Card", ctx.card or "none selected")])
+        self.layout_.addWidget(self.stats)
+
+        self.days = DataTable(["Day", "Drive clips", "Parking clips", "Locked", "Photos", "Trips",
+                               "First", "Last", "Recorded", "Size"])
+        self.days.itemSelectionChanged.connect(self._day_selected)
+
+        self.filter = QLineEdit(placeholderText="Filter clips (any column, e.g. 'locked', '12-04 16:', 'parking')")
+        self.filter.textChanged.connect(self._apply_filter)
+        self.count = QLabel()
+        self.clips = DataTable(["Start", "Seq", "Cam", "Kind", "Locked", "Size", "Folder", "File"])
+        self.clips.doubleClicked.connect(lambda idx: self._open(idx.row()))
+
+        clip_box = QWidget()
+        cl = QVBoxLayout(clip_box)
+        cl.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout()
+        top.addWidget(self.filter, 1)
+        top.addWidget(self.count)
+        cl.addLayout(top)
+        cl.addWidget(self.clips)
+
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.days)
+        split.addWidget(clip_box)
+        split.setSizes([180, 420])
+        self.layout_.addWidget(split, 1)
+
+    def on_card_changed(self, path):
+        self.stats.set_items([("Card", path), ("Status", "scanning…")])
+        self.days.set_rows([])
+        self.clips.set_rows([])
+
+    def on_card_scanned(self, scan: CardScan):
+        vids, photos = scan.videos, scan.photos
+        drive = [c for c in vids if c.kind == "drive"]
+        parking = [c for c in vids if c.kind == "parking"]
+        locked = [c for c in vids if c.locked]
+        trips = group_trips(drive, DEFAULT_GAP_SECONDS)
+        size = sum(scan.sizes.values())
+        cams = sorted({c.camera for c in vids})
+        span = f"{vids[0].start:%Y-%m-%d %H:%M} → {vids[-1].end:%Y-%m-%d %H:%M}" if vids else "-"
+        self.stats.set_items([
+            ("Card", str(scan.root)), ("Span", span),
+            ("Drive clips", f"{len(drive)} ({len(drive) / 60:.1f} h)"),
+            ("Parking clips", f"{len(parking)} ({len(parking) / 60:.1f} h)"),
+            ("Locked (RO)", len(locked)), ("Photos", len(photos)),
+            ("Drive trips", len(trips)), ("Cameras", ", ".join(cams) or "-"),
+            ("Days", len({c.start.date() for c in vids})), ("Total size", human_size(size)),
+            ("Scan time", f"{scan.seconds:.2f}s"), ("Hours assume", "60 s clips"),
+        ])
+
+        per = defaultdict(lambda: defaultdict(list))
+        for c in scan.clips:
+            per[c.start.date()][c.kind].append(c)
+            if c.locked:
+                per[c.start.date()]["locked"].append(c)
+        trip_days = defaultdict(int)
+        for t in trips:
+            trip_days[t.start.date()] += 1
+        rows, payloads = [], []
+        for day in sorted(per):
+            d = per[day]
+            v = d["drive"] + d["parking"]
+            first = min((c.start for c in v), default=None)
+            last = max((c.end for c in v), default=None)
+            day_size = sum(scan.size(c) for k in ("drive", "parking", "photo") for c in d[k])
+            rows.append([
+                (f"{day:%Y-%m-%d %a}", day), len(d["drive"]), len(d["parking"]), len(d["locked"]),
+                len(d["photo"]), trip_days[day],
+                f"{first:%H:%M}" if first else "", f"{last:%H:%M}" if last else "",
+                (f"{len(v)} min", len(v)), (human_size(day_size), day_size),
+            ])
+            payloads.append(day)
+        self.days.set_rows(rows, payloads)
+
+        rows, payloads = [], []
+        for c in scan.clips:
+            sz = scan.size(c)
+            rows.append([
+                (f"{c.start:%Y-%m-%d %H:%M:%S}", c.start), c.seq, c.camera, c.kind,
+                "locked" if c.locked else "", (human_size(sz), sz),
+                str(c.path.parent.relative_to(scan.root)) if c.path.is_relative_to(scan.root) else str(c.path.parent),
+                c.path.name,
+            ])
+            payloads.append(c)
+        self.clips.set_rows(rows, payloads)
+        self._apply_filter()
+
+    def _day_selected(self):
+        days = self.days.selected_payloads()
+        if days:
+            self.filter.setText(f"{days[0]:%Y-%m-%d}")
+
+    def _apply_filter(self):
+        shown = self.clips.filter_rows(self.filter.text())
+        self.count.setText(f"{shown} of {self.clips.rowCount()} files")
+
+    def _open(self, row):
+        clip = self.clips.payload(row)
+        if clip:
+            open_path(clip.path)

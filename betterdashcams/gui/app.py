@@ -1,0 +1,142 @@
+"""Main window: card bar on top, page list on the left, jobs panel at the bottom."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication, QDockWidget, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox,
+    QPushButton, QStackedWidget, QToolBar, QWidget,
+)
+
+from .. import __version__
+from .context import AppContext
+from .jobs import JobsPanel
+from .pages import PAGES
+from .widgets import PathPicker
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, ctx: AppContext | None = None):
+        super().__init__()
+        self.ctx = ctx or AppContext(parent=self)
+        self.setWindowTitle(f"betterdashcams {__version__}")
+        self.resize(1280, 860)
+
+        # ------------------------------------------------------ card toolbar
+        bar = QToolBar("Card")
+        bar.setMovable(False)
+        bar.setIconSize(QSize(16, 16))
+        self.card = PathPicker(None, "SD card root, e.g. /Volumes/Untitled or E:\\")
+        self.card.edit.setText(self.ctx.card)
+        self.card.changed.connect(self.ctx.set_card)
+        self.ctx.card_changed.connect(
+            lambda p: self.card.path() != p and self.card.edit.setText(p))
+        rescan = QPushButton("Rescan")
+        rescan.clicked.connect(self.ctx.rescan)
+        holder = QWidget()
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(6, 2, 6, 2)
+        hl.addWidget(QLabel("<b>Card</b>"))
+        hl.addWidget(self.card, 1)
+        hl.addWidget(rescan)
+        bar.addWidget(holder)
+        self.addToolBar(Qt.TopToolBarArea, bar)
+
+        # ------------------------------------------------------ pages
+        self.nav = QListWidget()
+        self.nav.setFixedWidth(170)
+        self.stack = QStackedWidget()
+        self.pages = []
+        for cls in PAGES:
+            page = cls(self.ctx)
+            self.pages.append(page)
+            self.stack.addWidget(page)
+            self.nav.addItem(cls.title)
+        self.nav.currentRowChanged.connect(self._show_page)
+        central = QWidget()
+        cl = QHBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.nav)
+        cl.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
+
+        # ------------------------------------------------------ jobs dock
+        self.jobs_panel = JobsPanel(self.ctx.jobs)
+        dock = QDockWidget("Jobs", self)
+        dock.setObjectName("jobs")
+        dock.setWidget(self.jobs_panel)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        self.addDockWidget(Qt.BottomDockWidgetArea, dock)
+        self.resizeDocks([dock], [230], Qt.Vertical)
+
+        # ------------------------------------------------------ status bar
+        self.env_label = QLabel(self._env_text())
+        self.statusBar().addPermanentWidget(self.env_label)
+        self.ctx.status.connect(lambda msg: self.statusBar().showMessage(msg))
+        self.ctx.jobs.changed.connect(self._update_title)
+        # Elapsed/ETA columns tick even when a job prints nothing for a while.
+        self._ticker = QTimer(self, interval=1000)
+        self._ticker.timeout.connect(self._tick)
+        self._ticker.start()
+
+        for i, page in enumerate(self.pages):
+            act = QAction(page.title, self, shortcut=QKeySequence(f"Ctrl+{i + 1}"))
+            act.triggered.connect(lambda _=False, i=i: self.nav.setCurrentRow(i))
+            self.addAction(act)
+
+        self.nav.setCurrentRow(int(self.ctx.settings.value("ui/page", 0)) % len(self.pages))
+        if self.ctx.card:
+            QTimer.singleShot(0, self.ctx.rescan)
+
+    def _show_page(self, i: int) -> None:
+        if i < 0:
+            return
+        self.stack.setCurrentIndex(i)
+        self.ctx.settings.setValue("ui/page", i)
+        self.pages[i].on_shown()
+
+    def _env_text(self) -> str:
+        ff = "ffmpeg ✓" if shutil.which("ffmpeg") else "<span style='color:#c33'>ffmpeg missing</span>"
+        fp = "ffprobe ✓" if shutil.which("ffprobe") else "<span style='color:#c33'>ffprobe missing</span>"
+        py = f"Python {sys.version_info.major}.{sys.version_info.minor}"
+        return f"{ff} · {fp} · {py}"
+
+    def _tick(self) -> None:
+        for job in self.ctx.jobs.running():
+            self.jobs_panel._update(job)
+
+    def _update_title(self, _job=None) -> None:
+        running = self.ctx.jobs.running()
+        extra = ""
+        if running:
+            j = running[0]
+            pct = f" {j.done / j.total:.0%}" if j.total else ""
+            extra = f" — {j.title}{pct}"
+        self.setWindowTitle(f"betterdashcams {__version__}{extra}")
+
+    def closeEvent(self, event) -> None:
+        active = self.ctx.jobs.active()
+        if active:
+            ans = QMessageBox.question(
+                self, "Jobs still running",
+                f"{len(active)} job(s) are running or queued. Quit and cancel them?")
+            if ans != QMessageBox.Yes:
+                event.ignore()
+                return
+            for job in active:
+                self.ctx.jobs.cancel(job)
+        event.accept()
+
+
+def run(argv: list[str] | None = None) -> int:
+    app = QApplication.instance() or QApplication(sys.argv if argv is None else ["bdc-gui", *argv])
+    app.setOrganizationName("betterdashcams")
+    app.setApplicationName("betterdashcams")
+    win = MainWindow()
+    win.show()
+    return app.exec()

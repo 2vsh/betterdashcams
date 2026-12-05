@@ -1,0 +1,52 @@
+"""Run short in-process work (card scans, reading transcripts) off the UI thread.
+
+Long or heavy work (ffmpeg, Whisper) goes through ``jobs.JobManager`` instead,
+which runs it in a separate process.
+"""
+
+from __future__ import annotations
+
+import traceback
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+
+
+class _Signals(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+class _Task(QRunnable):
+    def __init__(self, fn: Callable[[], Any]):
+        super().__init__()
+        self.fn = fn
+        self.signals = _Signals()
+
+    def run(self) -> None:
+        try:
+            result = self.fn()
+        except Exception as e:  # report to the UI instead of dying silently
+            self.signals.failed.emit(f"{e}\n{traceback.format_exc()}")
+        else:
+            self.signals.done.emit(result)
+
+
+_live: set[_Task] = set()
+
+
+def run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None],
+           on_error: Callable[[str], None] | None = None) -> None:
+    """Call ``fn()`` on a worker thread, then ``on_done(result)`` on the UI thread."""
+    task = _Task(fn)
+    task.setAutoDelete(False)
+    _live.add(task)
+
+    def finish(cb, value):
+        _live.discard(task)
+        if cb:
+            cb(value)
+
+    task.signals.done.connect(lambda r: finish(on_done, r))
+    task.signals.failed.connect(lambda msg: finish(on_error, msg))
+    QThreadPool.globalInstance().start(task)

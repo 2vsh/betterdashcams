@@ -1,0 +1,93 @@
+"""Smoke tests for the desktop GUI. Skipped when PySide6 isn't installed."""
+
+import os
+import sys
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+from PySide6.QtCore import QSettings  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    a = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    a.setOrganizationName("betterdashcams-tests")
+    a.setApplicationName("betterdashcams-tests")
+    QSettings().clear()
+    yield a
+    QSettings().clear()
+
+
+def wait(app, cond, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end and not cond():
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    return cond()
+
+
+def make_card(root):
+    movie = root / "DCIM" / "Movie"
+    (movie / "RO").mkdir(parents=True)
+    names = ["2026_1204_125413_034200F.MP4", "2026_1204_125513_034201F.MP4",
+             "2026_1204_165445_034220F.MP4"]
+    for n in names:
+        (movie / n).write_bytes(b"\0" * 10)
+    (movie / "RO" / "2026_1204_125613_034202F.MP4").write_bytes(b"\0")
+    (movie / "._2026_1204_125413_034200F.MP4").write_bytes(b"\0")
+    return root
+
+
+def test_job_progress_and_exit(app):
+    from betterdashcams.gui.jobs import DONE, FAILED, JobManager
+    script = "import sys\nfor i in range(1, 4): print(f'[{i}/3] step {i}')\nsys.exit(0)"
+    jm = JobManager(program=[sys.executable, "-c", script])
+    seen = []
+    job = jm.submit("demo", [], on_finish=lambda j: seen.append(j.state))
+    assert wait(app, lambda: seen)
+    assert job.state == DONE and (job.done, job.total) == (3, 3)
+    assert "[3/3] step 3" in job.log
+
+    bad = jm.submit("bad", [])
+    jm.program = [sys.executable, "-c", "raise SystemExit(2)"]  # takes effect for queued jobs
+    assert wait(app, lambda: bad.state in (DONE, FAILED))
+
+
+def test_job_cancel(app):
+    from betterdashcams.gui.jobs import CANCELLED, JobManager
+    jm = JobManager(program=[sys.executable, "-c", "import time; time.sleep(30)"])
+    job = jm.submit("sleepy", [])
+    queued = jm.submit("queued", [])
+    assert wait(app, lambda: job.process is not None)
+    jm.cancel(queued)
+    jm.cancel(job)
+    assert wait(app, lambda: job.finished is not None)
+    assert job.state == CANCELLED and queued.state == CANCELLED
+
+
+def test_main_window_scans_card(app, tmp_path):
+    from betterdashcams.gui.app import MainWindow
+    card = make_card(tmp_path / "card")
+    win = MainWindow()
+    win.ctx.set_card(str(card))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    assert len(win.ctx.scan.videos) == 4  # AppleDouble file ignored
+    card_page, combine_page = win.pages[0], win.pages[1]
+    assert card_page.clips.rowCount() == 4
+    assert [t.index for t in combine_page.trips] == [1, 2]
+    assert combine_page.trips[0].locked_count == 1
+
+    # Combine builds a `bdc combine` job with the same filters the table used.
+    combine_page.output.set_path(str(tmp_path / "out"))
+    combine_page.table.selectRow(0)
+    win.ctx.jobs.program = [sys.executable, "-c", "pass"]
+    combine_page._combine(selected=True, dry=True)
+    job = win.ctx.jobs.jobs[-1]
+    assert job.args[:2] == ["combine", str(card)]
+    assert "--dry-run" in job.args and job.args[job.args.index("--trip") + 1] == "1"
+    assert wait(app, lambda: job.finished is not None)
+    win.close()

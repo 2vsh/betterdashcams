@@ -84,10 +84,14 @@ def cmd_combine(args) -> int:
         print("No trips matched.")
         return 1
     total = 0
+    steps = sum(len(t.cameras) for t in trips)
+    step = 0
     for t in trips:
         for cam in t.cameras:
             n = len(t.clips_for(cam))
-            print(f"Trip {t.index} {t.start:%Y-%m-%d %H:%M} [{cam}] {n} clips -> "
+            step += 1
+            # "[i/n]" prefix drives progress bars in the GUI (see gui/jobs.py).
+            print(f"[{step}/{steps}] Trip {t.index} {t.start:%Y-%m-%d %H:%M} [{cam}] {n} clips -> "
                   f"{out_dir / output_name(t, cam)}")
             if args.dry_run:
                 continue
@@ -96,7 +100,7 @@ def cmd_combine(args) -> int:
                 note = f", skipped {len(r.skipped)} broken" if r.skipped else ""
                 print(f"  wrote {r.output.name} ({_fmt_dur(r.duration)}{note})")
     if not args.dry_run:
-        print(f"Done: {total} video(s) in {out_dir}")
+        print(f"[{steps}/{steps}] Done: {total} video(s) in {out_dir}")
     return 0
 
 
