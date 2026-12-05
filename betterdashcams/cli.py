@@ -28,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     import_cmd.add_parser(sub)
     from .search import command as search_cmd
     search_cmd.add_parser(sub)
+    from .stats import command as stats_cmd
+    stats_cmd.add_parser(sub)
     from . import synthetic
     synthetic.add_parser(sub)
     g = sub.add_parser("gui", help="open the desktop app (needs: pip install -e '.[gui]')")
