@@ -116,6 +116,12 @@ and Windows. It has a page per feature:
   downloaded, two at a time, cached on disk for 30 days. Untick *Map tiles* to
   stay fully offline (routes on a plain grid). GPS read from card clips is
   cached too, so only new clips are parsed.
+* **Stats**: distance, driving and moving time, average and top speed, hard
+  brakes and locked clips per day, week, month or trip, from the footage
+  library. A bar chart of any of those per period (click a bar to list its
+  trips), minutes at each speed and moving time by hour of day, a table of
+  periods, every trip and every hard brake (double-click to watch it in the
+  Trip Viewer). km or miles; hard-brake threshold adjustable.
 
 Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
 the window never freezes, jobs queue up and can be cancelled, and each job shows
@@ -241,6 +247,25 @@ It writes `Reports/Incident_<date>_<time>/` (in the library, else
 
 `--before/--after`, `--stills -5,0,5`, `--paper a4`, `--offline`, `--no-clip`.
 
+## Driving stats
+
+```
+bdc stats                       # per day: distance, time, avg/top speed, hard brakes, locked clips
+bdc stats --by week --mph       # per week, in miles
+bdc stats --by trip --since 30d # every trip in the last 30 days
+bdc stats --by month --chart brakes
+bdc stats --json                # totals, periods and trips (with each hard brake) as JSON
+bdc stats --csv > stats.csv
+```
+
+Reads the footage library only (`bdc import` first; `bdc library-index` reads
+GPS for clips imported without it). Only drive clips count, one camera per trip
+(front preferred) so front and rear aren't counted twice. GPS glitches are
+filtered before measuring: (0, 0) fixes, single-fix spikes, jumps faster than
+250 km/h, speed blips (3-sample median), and drift while standing still. Gaps
+of up to 2 minutes (tunnels) are bridged with a straight line. Hard brakes are
+the same GPS-speed detector as highlights (default 0.35 g over 2 s from 20 km/h).
+
 ## Layout
 
 ```
@@ -256,6 +281,7 @@ betterdashcams/
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
   mapview/        trip routes, pins, places and filters for the Map page
   report/         incident report PDF (`bdc report`): data, static map, layout
+  stats/          driving stats per trip/day/week/month (`bdc stats`, Stats page)
   gui/            desktop app (`bdc gui`)
     app.py        window: card bar, page list, jobs panel
     jobs.py       runs `bdc` subcommands in the background
