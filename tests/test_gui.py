@@ -150,3 +150,44 @@ def test_empty_or_missing_card_does_not_hang(app, tmp_path):
     assert not win.ctx.scanning
     assert "No card selected" in win.statusBar().currentMessage()
     win.close()
+
+
+def _real_clip(path, seconds, freq):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"testsrc=size=160x90:rate=30:duration={seconds}", "-f", "lavfi", "-i",
+                    f"sine=frequency={freq}:duration={seconds}:sample_rate=16000",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                    str(path)], check=True)
+
+
+def test_viewer_plays_trip_across_clips(app, tmp_path):
+    pytest.importorskip("PySide6.QtMultimedia")
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.viewer import ViewerPage
+    movie = tmp_path / "card" / "DCIM" / "Movie"
+    _real_clip(movie / "2026_1204_165410_034200F.MP4", 2, 400)
+    _real_clip(movie / "RO" / "2026_1204_165412_034201F.MP4", 2, 600)
+    win = MainWindow()
+    win.ctx.set_card(str(tmp_path / "card"))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    page = next(p for p in win.pages if isinstance(p, ViewerPage))
+    win.nav.setCurrentRow(win.pages.index(page))
+    assert page.trip_box.count() == 2  # placeholder + one trip
+    page.trip_box.setCurrentIndex(1)
+    page._trip_chosen()
+    assert wait(app, lambda: page.tl is not None)
+    assert [s.locked for s in page.tl.segments] == [False, True]
+    assert wait(app, lambda: page.data.lane_counts()["locked"] == 1)
+    page._seek(1.0)
+    page.player.play()
+    assert wait(app, lambda: page.player.current_time() > 2.4, timeout=15)
+    assert page.player.active.media.name == "2026_1204_165412_034201F.MP4"
+    page._seek(0.5)  # back into the first clip, held by the other player
+    assert wait(app, lambda: page.player.active.media.name.endswith("034200F.MP4"))
+    page.player.pause()
+    win.close()

@@ -28,6 +28,10 @@ def add_parser(sub) -> None:
                    help="output folder (default: ./highlights). Never the card itself.")
     p.add_argument("--date", type=dt.date.fromisoformat, action="append", metavar="YYYY-MM-DD",
                    help="only clips from this day; repeat for several")
+    p.add_argument("--since", metavar="WHEN",
+                   help="only clips starting at/after this time, e.g. 2026-12-04T16:50")
+    p.add_argument("--until", metavar="WHEN",
+                   help="only clips starting before this time (a bare date includes that day)")
     p.add_argument("--kind", choices=["drive", "parking", "all"], default="drive",
                    help="which footage to scan (default: drive)")
     p.add_argument("--transcripts", type=Path, metavar="DIR",
@@ -80,6 +84,12 @@ def run(args) -> int:
     if args.date:
         days = set(args.date)
         clips = [c for c in clips if c.start.date() in days]
+    from ..transcribe.cli import _parse_when
+    since, until = _parse_when(args.since), _parse_when(args.until, end=True)
+    if since:
+        clips = [c for c in clips if c.start >= since]
+    if until:
+        clips = [c for c in clips if c.start < until]
     if not clips:
         print("No clips found.", file=sys.stderr)
         return 1

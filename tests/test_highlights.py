@@ -152,3 +152,18 @@ def test_creation_time_tag_is_utc_when_offset_known():
     start = dt.datetime(2026, 12, 4, 13, 45, 0)
     assert creation_time_tag(start, dt.timedelta(hours=-6)) == "2026-12-04T19:45:00Z"
     assert creation_time_tag(start, None) == "2026-12-04T13:45:00"
+
+
+def test_highlights_since_until_limit_clips(tmp_path, capsys):
+    from betterdashcams.cli import main
+    movie = tmp_path / "card" / "DCIM" / "Movie"
+    movie.mkdir(parents=True)
+    for n in ("2026_1204_165410_000001F.MP4", "2026_1204_165510_000002F.MP4",
+              "2026_1204_175510_000003F.MP4"):
+        (movie / n).write_bytes(b"\0" * 64)
+    out = tmp_path / "out"
+    rc = main(["highlights", str(tmp_path / "card"), "-o", str(out), "--no-cut",
+               "--since", "2026-12-04T16:55:00", "--until", "2026-12-04T17:00"])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "[1/1] scanning 2026_1204_165510_000002F.MP4" in err
