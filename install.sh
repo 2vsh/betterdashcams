@@ -324,6 +324,18 @@ if [ $GPU = 1 ]; then
     "$VPY" -c "import sys, betterdashcams.transcribe.engine as e; sys.exit(e.gpu_selftest())" || true
 fi
 
+# --------------------------------------------------------------- event search (optional)
+# Natural-language event search needs PyTorch + transformers (1-4 GB) and about
+# 6 GB of models on first use, so ask. search-setup picks the right PyTorch
+# build (Apple GPU on Macs, CUDA with NVIDIA, CPU-only otherwise).
+say ""
+say "  Optional: natural-language Event Search (\"a cyclist at night\", \"red light\")."
+say "  Needs 1-4 GB more for PyTorch now, plus about 6 GB of models on first use."
+say "  You can also install it later from the Event Search page in the app."
+if confirm "Install Event Search now?"; then
+    "$VPY" -m betterdashcams search-setup || warn "Event Search did not install; the rest works. Try again from the app."
+fi
+
 if [ "$OS" = mac ]; then CARD="/Volumes/Untitled"; else CARD="/media/${USER:-$(id -un)}/SDCARD"; fi
 say ""
 say "  ===  Done  ==="
@@ -334,6 +346,7 @@ say "     bdc gui"
 say "     bdc trips $CARD"
 say "     bdc combine $CARD -o ~/Videos/dashcam"
 say "     bdc transcribe $CARD -o ~/Videos/dashcam/transcripts"
+say "     bdc index $CARD    then    bdc search \"a cyclist at night\""
 say ""
 say "  ($CARD is where your SD card is mounted.) The first transcription downloads"
 say "  the Whisper model (a few hundred MB). To update later: git pull, then run this again."

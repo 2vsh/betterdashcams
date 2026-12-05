@@ -1,0 +1,643 @@
+"""Event Search: describe a moment in plain words, get a gallery of where it happened."""
+
+from __future__ import annotations
+
+import json
+import math
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QPushButton,
+    QSpinBox, QSplitter, QVBoxLayout, QWidget,
+)
+
+from ..jobs import fmt_secs
+from ..search_service import SETTINGS_INDEX, default_index_dir, service
+from ..widgets import DataTable, PathPicker, StatGrid, human_size, open_path
+from .base import Page
+
+EXAMPLES = ("e.g.  a cyclist · red light at night · heavy rain on the windshield · "
+            "a police car · car pulling out in front of me · snow on the road · tunnel")
+
+
+def _pixmap(data: bytes | None) -> QPixmap:
+    pm = QPixmap()
+    if data:
+        pm.loadFromData(data, "JPG")
+    return pm
+
+
+class SearchPage(Page):
+    title = "Event Search"
+    description = ("Type what you are looking for. A local image-text model compares it with "
+                   "~1 frame per second of every indexed clip; a vision model can re-check the "
+                   "top hits for actions over time.")
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(ctx, parent)
+        from ...search.models import DEFAULT_EMBED_MODEL, DEFAULT_VLM, EMBED_MODELS, VLM_MODELS
+        s = ctx.settings
+        self.svc = service()
+        self.index = None
+        self.moments: list = []
+        self.last_query = ""
+
+        # ------------------------------------------------------------ index
+        self.index_dir = PathPicker(SETTINGS_INDEX, "Folder for the search index",
+                                    default=default_index_dir())
+        self.index_dir.changed.connect(lambda _: self.refresh_index())
+        self.model = QComboBox(editable=True)
+        for mid, label in EMBED_MODELS.items():
+            self.model.addItem(mid)
+            self.model.setItemData(self.model.count() - 1, label, Qt.ToolTipRole)
+        self.model.setCurrentText(str(s.value("search/model", DEFAULT_EMBED_MODEL)))
+        self.model.setToolTip("\n".join(f"{k}: {v}" for k, v in EMBED_MODELS.items()))
+        self.step = QDoubleSpinBox(minimum=0.25, maximum=10, singleStep=0.25, suffix=" s")
+        self.step.setValue(float(s.value("search/step", 1.0)))
+        self.step.setToolTip("Seconds between sampled frames")
+        self.device = QComboBox()
+        self.device.addItems(["auto", "cuda", "mps", "cpu"])
+        self.device.setCurrentText(str(s.value("search/device", "auto")))
+        self.parking = QCheckBox("Parking too")
+        self.full = QCheckBox("Full decode")
+        self.full.setToolTip("Decode every frame instead of only keyframes: exact spacing, "
+                             "several times slower. Only needed if the camera writes few keyframes.")
+        self.since = QLineEdit(placeholderText="since 2026-12-04[T13:00]")
+        self.until = QLineEdit(placeholderText="until …")
+        for w in (self.since, self.until):
+            w.setMaximumWidth(170)
+        self.index_btn = QPushButton("Index card")
+        self.index_btn.setToolTip("Runs `bdc index` on the card. Already-indexed clips are skipped.")
+        self.index_btn.clicked.connect(self._index_card)
+        self.index_vid_btn = QPushButton("Index combined videos…")
+        self.index_vid_btn.setToolTip("Index a folder of trip_….mp4 files (for when the card "
+                                      "clips are gone). Not needed if the card clips are indexed.")
+        self.index_vid_btn.clicked.connect(self._index_videos)
+        self.setup_btn = QPushButton("Install event search")
+        self.setup_btn.clicked.connect(self._setup)
+        self.deps = QLabel()
+        self.deps.setWordWrap(True)
+
+        r1 = QHBoxLayout()
+        for label, w in (("Model", self.model), ("Every", self.step), ("Device", self.device)):
+            r1.addWidget(QLabel(label))
+            r1.addWidget(w)
+        r1.addWidget(self.parking)
+        r1.addWidget(self.full)
+        r1.addWidget(self.since)
+        r1.addWidget(self.until)
+        r1.addStretch(1)
+        r1.addWidget(self.index_btn)
+        r1.addWidget(self.index_vid_btn)
+        r2 = QHBoxLayout()
+        r2.addWidget(self.deps, 1)
+        r2.addWidget(self.setup_btn)
+        box = QGroupBox("Index")
+        form = QFormLayout(box)
+        form.addRow("Folder", self.index_dir)
+        form.addRow("Build", r1)
+        form.addRow(r2)
+        self.layout_.addWidget(box)
+
+        self.stats = StatGrid(columns=5)
+        self.layout_.addWidget(self.stats)
+
+        # ----------------------------------------------------------- search
+        self.query = QLineEdit(placeholderText="Describe the moment… " + EXAMPLES)
+        self.query.returnPressed.connect(self._search)
+        self.negative = QLineEdit(placeholderText="not like… (optional)")
+        self.negative.setMaximumWidth(200)
+        self.negative.setToolTip("Pushes down frames that look like this, e.g. 'parked car'")
+        self.top = QSpinBox(minimum=1, maximum=500, value=int(s.value("search/top", 40)))
+        self.search_btn = QPushButton("Search")
+        self.search_btn.setDefault(True)
+        self.search_btn.clicked.connect(self._search)
+        q = QHBoxLayout()
+        q.addWidget(self.query, 1)
+        q.addWidget(self.negative)
+        q.addWidget(QLabel("Top"))
+        q.addWidget(self.top)
+        q.addWidget(self.search_btn)
+
+        self.min_speed = QSpinBox(maximum=300, suffix=" km/h", specialValueText="any")
+        self.max_speed = QSpinBox(minimum=-1, maximum=300, value=-1, suffix=" km/h",
+                                  specialValueText="any")
+        self.max_speed.setToolTip("2 km/h ≈ stopped. Frames without GPS fail speed filters.")
+        self.braking = QCheckBox("Near hard brake")
+        self.braking.setToolTip("Only moments within 5 s of a hard brake (from GPS speed)")
+        self.locked = QCheckBox("Locked only")
+        self.use_transcripts = QCheckBox("Boost if said")
+        self.use_transcripts.setChecked(True)
+        self.use_transcripts.setToolTip("Small boost when a word of the description was said within "
+                                        "10 s (uses the Transcribe page's folder)")
+        self.said = QLineEdit(placeholderText="only near speech matching… (regex)")
+        self.said.setMaximumWidth(220)
+        self.combined = QLineEdit(placeholderText="all indexed footage")
+        self.combined.setReadOnly(True)
+        self.combined.setToolTip("Limit to one combined trip video; results also show the time "
+                                 "inside that video")
+        pick = QPushButton("Combined video…")
+        pick.clicked.connect(self._pick_combined)
+        clear = QPushButton("All")
+        clear.clicked.connect(lambda: self.combined.clear())
+        f = QHBoxLayout()
+        for label, w in (("Speed ≥", self.min_speed), ("≤", self.max_speed)):
+            f.addWidget(QLabel(label))
+            f.addWidget(w)
+        for w in (self.braking, self.locked, self.use_transcripts, self.said):
+            f.addWidget(w)
+        f.addWidget(QLabel("Scope"))
+        f.addWidget(self.combined, 1)
+        f.addWidget(pick)
+        f.addWidget(clear)
+
+        self.vlm = QComboBox(editable=True)
+        for mid in VLM_MODELS:
+            self.vlm.addItem(mid)
+        self.vlm.setToolTip("\n".join(f"{k}: {v}" for k, v in VLM_MODELS.items()))
+        self.vlm.setCurrentText(str(s.value("search/vlm", DEFAULT_VLM)))
+        self.recheck_n = QSpinBox(minimum=1, maximum=200, value=int(s.value("search/recheck_n", 15)))
+        self.recheck_frames = QSpinBox(minimum=2, maximum=16, value=6, suffix=" frames")
+        self.recheck_btn = QPushButton("Re-check top N with vision model")
+        self.recheck_btn.setToolTip("Shows the frames around each hit to a local vision-language "
+                                    "model and re-ranks by its yes/no answer. Runs as a job; the "
+                                    "first run downloads the model (~4.5 GB for 2B).")
+        self.recheck_btn.clicked.connect(self._recheck)
+        self.hide_no = QCheckBox("Hide 'no' answers")
+        self.hide_no.toggled.connect(self._show)
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Vision model"))
+        r.addWidget(self.vlm, 1)
+        r.addWidget(QLabel("N"))
+        r.addWidget(self.recheck_n)
+        r.addWidget(self.recheck_frames)
+        r.addWidget(self.recheck_btn)
+        r.addWidget(self.hide_no)
+
+        sbox = QGroupBox("Search")
+        sl = QVBoxLayout(sbox)
+        sl.addLayout(q)
+        sl.addLayout(f)
+        sl.addLayout(r)
+        self.layout_.addWidget(sbox)
+
+        # ---------------------------------------------------------- results
+        self.gallery = QListWidget()
+        self.gallery.setViewMode(QListView.IconMode)
+        self.gallery.setIconSize(QSize(256, 144))
+        self.gallery.setResizeMode(QListView.Adjust)
+        self.gallery.setMovement(QListView.Static)
+        self.gallery.setSpacing(4)
+        self.gallery.setUniformItemSizes(True)
+        self.gallery.setWordWrap(True)
+        self.gallery.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.gallery.itemSelectionChanged.connect(self._gallery_selected)
+        self.gallery.itemDoubleClicked.connect(lambda it: self._open(it.data(Qt.UserRole)))
+
+        self.table = DataTable(["#", "Time", "Score", "Match", "Vision", "Speed", "Brake", "Said",
+                                "Clip", "@", "Combined @", "Locked", "Vision answer"])
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.itemSelectionChanged.connect(self._table_selected)
+        self.table.doubleClicked.connect(lambda idx: self._open(self.table.payload(idx.row())))
+
+        res_split = QSplitter(Qt.Vertical)
+        res_split.addWidget(self.gallery)
+        res_split.addWidget(self.table)
+        res_split.setSizes([420, 200])
+
+        # detail panel
+        self.preview = QLabel("Select a result")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumSize(320, 180)
+        self.strip = QHBoxLayout()
+        self.strip.setSpacing(2)
+        strip_w = QWidget()
+        strip_w.setLayout(self.strip)
+        self.detail = StatGrid(columns=1)
+        self.answer = QLabel()
+        self.answer.setWordWrap(True)
+        self.answer.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        open_btn = QPushButton("Open clip")
+        open_btn.clicked.connect(lambda: self._open(self._current()))
+        add_sel = QPushButton("Add selected to Timeline")
+        add_sel.clicked.connect(lambda: self._add_to_timeline(self._selected()))
+        add_all = QPushButton("Add all to Timeline")
+        add_all.clicked.connect(lambda: self._add_to_timeline(self._visible()))
+        clear_tl = QPushButton("Clear timeline markers")
+        clear_tl.setToolTip("Remove every marker other pages added to the Trip Viewer")
+        clear_tl.clicked.connect(self._clear_timeline)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.preview)
+        rl.addWidget(strip_w)
+        rl.addWidget(self.detail)
+        rl.addWidget(self.answer)
+        rl.addStretch(1)
+        for b in (open_btn, add_sel, add_all, clear_tl):
+            rl.addWidget(b)
+
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(res_split)
+        split.addWidget(right)
+        split.setSizes([900, 360])
+        self.layout_.addWidget(split, 1)
+
+        self.status = QLabel()
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.layout_.addWidget(self.status)
+
+        self._check_deps()
+        self.refresh_index()
+
+    # ------------------------------------------------------------- index
+    def _check_deps(self):
+        miss = self.svc.missing()
+        from ...search.setup import DISK_NOTE
+        if miss:
+            self.deps.setText(f"<span style='color:#c33'>Not installed yet: {', '.join(miss)}.</span> "
+                              f"Click <b>Install event search</b> (runs <code>bdc search-setup</code>; "
+                              f"picks the CUDA build on NVIDIA cards). {DISK_NOTE}")
+        else:
+            self.deps.setText("Packages installed. Models download on first use into "
+                              "~/.cache/huggingface. " + DISK_NOTE)
+        self.setup_btn.setText("Install event search" if miss else "Reinstall / update")
+        for w in (self.index_btn, self.index_vid_btn, self.search_btn, self.recheck_btn):
+            w.setEnabled(not miss)
+
+    def _setup(self):
+        self.ctx.jobs.submit("Install event search", ["search-setup"],
+                             on_finish=lambda job: self._check_deps())
+
+    def refresh_index(self):
+        d = self.index_dir.path()
+        if not d or not Path(d).is_dir() or self.svc.missing():
+            self.index = None
+            self._stats()
+            return
+
+        def done(idx):
+            self.index = idx
+            self._stats()
+            if self.moments:
+                self._show()
+
+        from ..tasks import run_bg
+        run_bg(lambda: self.svc.load_index(d), done, lambda e: self._set_status(f"Index: {e}"))
+
+    def _stats(self, device: str | None = None):
+        idx = self.index
+        items = []
+        if idx is None:
+            items = [("Index", self.index_dir.path() or "-"), ("Videos", 0)]
+        else:
+            st = idx.stats()
+            items = [("Videos indexed", st["videos"]), ("Frames", f"{st['frames']:,}"),
+                     ("Footage", fmt_secs(st["seconds"])), ("Index size", human_size(st["bytes"])),
+                     ("Model", (st["model"] or "-").split("/")[-1])]
+            scan = self.ctx.scan
+            if scan:
+                vids = [c for c in scan.videos if c.kind == "drive"]
+                done = sum(1 for c in vids if c.path.stem in idx.by_stem)
+                items.append(("Card drive clips indexed", f"{done}/{len(vids)}"))
+            if st["other_model_videos"]:
+                items.append(("Other-model videos (ignored)", st["other_model_videos"]))
+            modes = {}
+            for s_ in idx.sources:
+                modes[s_.meta.get("mode")] = modes.get(s_.meta.get("mode"), 0) + 1
+            items.append(("Sampling", ", ".join(f"{k} {v}" for k, v in modes.items()) or "-"))
+        if self.svc.embedder is not None:
+            items.append(("Search runs on", self.svc.embedder.device))
+        self.stats.set_items(items)
+
+    def on_card_scanned(self, scan):
+        self._stats()
+
+    def on_shown(self):
+        self._check_deps()
+        self.refresh_index()
+
+    def _save_settings(self):
+        s = self.ctx.settings
+        s.setValue("search/model", self.model.currentText())
+        s.setValue("search/step", self.step.value())
+        s.setValue("search/device", self.device.currentText())
+        s.setValue("search/top", self.top.value())
+        s.setValue("search/vlm", self.vlm.currentText())
+        s.setValue("search/recheck_n", self.recheck_n.value())
+
+    def _index_args(self, paths: list[str]) -> list[str]:
+        self._save_settings()
+        args = ["index", *paths, "-o", self.index_dir.path() or default_index_dir(),
+                "--model", self.model.currentText(), "--step", f"{self.step.value():g}",
+                "--device", self.device.currentText()]
+        if self.parking.isChecked():
+            args.append("--parking")
+        if self.full.isChecked():
+            args.append("--full-decode")
+        if self.since.text().strip():
+            args += ["--since", self.since.text().strip()]
+        if self.until.text().strip():
+            args += ["--until", self.until.text().strip()]
+        return args
+
+    def _index_card(self):
+        if not self.ctx.card:
+            self._set_status("Pick the card folder at the top first.")
+            return
+        idx = self.index
+        if idx is not None and len(idx) and idx.model_id != self.model.currentText():
+            self._set_status(f"Note: the index was built with {idx.model_id}; indexing with "
+                             f"{self.model.currentText()} re-does every clip.")
+        self.ctx.jobs.submit("Index for event search", self._index_args([self.ctx.card]),
+                             on_finish=lambda job: self.refresh_index())
+
+    def _index_videos(self):
+        start = str(self.ctx.settings.value("combine/output", "") or Path.home())
+        d = QFileDialog.getExistingDirectory(self, "Folder of combined trip videos", start)
+        if d:
+            self.ctx.jobs.submit("Index combined videos", self._index_args([d]),
+                                 on_finish=lambda job: self.refresh_index())
+
+    # ------------------------------------------------------------ search
+    def _filters(self):
+        from ...search.query import Filters, combined_stems
+        f = Filters(
+            min_speed=self.min_speed.value() or None,
+            max_speed=None if self.max_speed.value() < 0 else float(self.max_speed.value()),
+            braking_within=5.0 if self.braking.isChecked() else None,
+            locked_only=self.locked.isChecked(),
+            said=self.said.text().strip() or None)
+        if self.combined.text():
+            f.stems = combined_stems(self.combined.text())
+        return f
+
+    def _transcripts_dir(self) -> str | None:
+        if not self.use_transcripts.isChecked() and not self.said.text().strip():
+            return None
+        return str(self.ctx.settings.value("transcribe/out", "") or "") or None
+
+    def _search(self):
+        query = self.query.text().strip()
+        if not query:
+            return
+        try:
+            filters = self._filters()
+        except (OSError, ValueError) as e:
+            self._set_status(f"Combined video: {e}")
+            return
+        self._save_settings()
+        self.search_btn.setEnabled(False)
+        self.last_query = query
+        self._set_status(f"Searching for “{query}”…")
+
+        def done(result):
+            self.search_btn.setEnabled(True)
+            self.index, self.moments, secs = result
+            self._stats()
+            self._show()
+            self._set_status(f"“{query}”: {len(self.moments)} moments in {secs:.2f} s "
+                             f"({len(self.index):,} frames compared). Scores are cosine "
+                             f"similarity; compare them within one search, not across searches.")
+
+        def fail(err):
+            self.search_btn.setEnabled(True)
+            self._set_status(f"<span style='color:#c33'>Search failed: "
+                             f"{err.splitlines()[0]}</span>")
+
+        self.svc.search_async(
+            self.index_dir.path() or default_index_dir(), query, filters=filters,
+            top=self.top.value(), negative=self.negative.text().strip() or None,
+            transcripts_dir=self._transcripts_dir(), device=self.device.currentText(),
+            combined=self.combined.text() or None, on_done=done, on_error=fail,
+            on_status=self._set_status)
+
+    def _recheck(self):
+        query = self.query.text().strip()
+        if not query:
+            self._set_status("Type a description first.")
+            return
+        self._save_settings()
+        out = Path(tempfile.gettempdir()) / "bdc-search-recheck.json"
+        args = ["search", query, "-o", self.index_dir.path() or default_index_dir(),
+                "--top", str(max(self.top.value(), self.recheck_n.value())),
+                "--recheck", str(self.recheck_n.value()), "--vlm", self.vlm.currentText(),
+                "--recheck-frames", str(self.recheck_frames.value()),
+                "--device", self.device.currentText(), "--json", str(out)]
+        if self.negative.text().strip():
+            args += ["--not", self.negative.text().strip()]
+        if self.min_speed.value():
+            args += ["--min-speed", str(self.min_speed.value())]
+        if self.max_speed.value() >= 0:
+            args += ["--max-speed", str(self.max_speed.value())]
+        if self.braking.isChecked():
+            args += ["--braking", "5"]
+        if self.locked.isChecked():
+            args.append("--locked-only")
+        if self.said.text().strip():
+            args += ["--said", self.said.text().strip()]
+        if self.combined.text():
+            args += ["--combined", self.combined.text()]
+        tdir = self._transcripts_dir()
+        if tdir:
+            args += ["--transcripts", tdir]
+        out.unlink(missing_ok=True)
+        self.last_query = query
+
+        def finished(job):
+            if not out.exists():
+                self._set_status("The re-check job wrote no results; see its log in Jobs.")
+                return
+            from ...search.query import Moment
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.moments = [Moment.from_dict(d) for d in data.get("moments", [])]
+            self.refresh_index()
+            self._show()
+            yes = sum(1 for m in self.moments if m.recheck and (m.recheck.get("yes") or 0) >= 0.5)
+            self._set_status(f"“{query}”: vision model ({data.get('recheck_model')}) said yes to "
+                             f"{yes} of {sum(1 for m in self.moments if m.recheck)} checked.")
+
+        self.ctx.jobs.submit(f"Re-check “{query[:30]}”", args, on_finish=finished)
+        self._set_status("Re-check running in Jobs (loads the vision model first).")
+
+    def _pick_combined(self):
+        start = str(self.ctx.settings.value("combine/output", "") or Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "Combined trip video", start,
+                                              "Trip videos (*.mp4 *.json);;All files (*)")
+        if path:
+            if not Path(path).with_suffix(".json").exists():
+                self._set_status("That video has no .json sidecar from Trips & Combine.")
+                return
+            self.combined.setText(path)
+
+    # ----------------------------------------------------------- results
+    def _thumb(self, m, frame: int | None = None) -> bytes | None:
+        idx = self.index
+        src = idx.by_stem.get(m.stem) if idx else None
+        if src is None:
+            return None
+        i = m.frame if frame is None else frame
+        return src.thumb(i) if 0 <= i < len(src.t) else None
+
+    def _visible(self) -> list:
+        if not self.hide_no.isChecked():
+            return list(self.moments)
+        return [m for m in self.moments
+                if not m.recheck or not (m.recheck.get("yes", 1) < 0.5)]
+
+    def _show(self):
+        moments = self._visible()
+        self.gallery.clear()
+        rows = []
+        for m in moments:
+            when = (m.time or "").replace("T", " ")
+            vis = ""
+            if m.recheck:
+                y = m.recheck.get("yes")
+                vis = "?" if y is None or (isinstance(y, float) and math.isnan(y)) else f"{y:.0%}"
+            cap = f"#{m.rank}  {when[5:]}\n{m.score:.3f}"
+            if vis:
+                cap += f" · vision {vis}"
+            if m.speed_kmh is not None:
+                cap += f" · {m.speed_kmh:.0f} km/h"
+            it = QListWidgetItem(QIcon(_pixmap(self._thumb(m))), cap)
+            it.setData(Qt.UserRole, m)
+            it.setToolTip(self._tooltip(m))
+            self.gallery.addItem(it)
+            yv = (m.recheck or {}).get("yes")
+            rows.append([
+                m.rank, (when, m.time or ""), (f"{m.score:.3f}", m.score), (f"{m.prob:.0%}", m.prob),
+                (vis, yv if isinstance(yv, float) and not math.isnan(yv) else -1),
+                (f"{m.speed_kmh:.0f}" if m.speed_kmh is not None else "", m.speed_kmh if m.speed_kmh is not None else -1),
+                m.braking, m.said[:80], Path(m.clip_source or m.source).name,
+                (fmt_secs(m.clip_offset), m.clip_offset),
+                (fmt_secs(m.combined_offset) if m.combined_offset is not None else "",
+                 m.combined_offset if m.combined_offset is not None else -1),
+                "locked" if m.locked else "", (m.recheck or {}).get("answer", ""),
+            ])
+        self.table.set_rows(rows, moments)
+        self.gallery.setGridSize(QSize(266, 190))
+
+    def _tooltip(self, m) -> str:
+        lines = [f"{m.time}  ({m.kind})", f"{m.clip_source or m.source} @ {m.clip_offset:.1f} s",
+                 f"score {m.score:.4f} (raw {m.raw_score:.4f}), model match {m.prob:.1%}"]
+        if m.combined_offset is not None:
+            lines.append(f"combined video @ {fmt_secs(m.combined_offset)}")
+        if m.braking:
+            lines.append(f"hard brake: {m.braking}")
+        if m.said:
+            lines.append(f"said: {m.said}")
+        if m.recheck:
+            lines.append(f"vision: {m.recheck.get('answer')}")
+        return "\n".join(lines)
+
+    def _selected(self) -> list:
+        return [it.data(Qt.UserRole) for it in self.gallery.selectedItems()]
+
+    def _current(self):
+        sel = self._selected()
+        return sel[0] if sel else None
+
+    def _gallery_selected(self):
+        sel = self._selected()
+        self._detail(sel[0] if sel else None)
+        if getattr(self, "_syncing", False):
+            return
+        self._syncing = True
+        ids = {id(m) for m in sel}
+        self.table.clearSelection()
+        for r in range(self.table.rowCount()):
+            if id(self.table.payload(r)) in ids:
+                self.table.selectRow(r) if len(ids) == 1 else self.table.selectionModel().select(
+                    self.table.model().index(r, 0),
+                    self.table.selectionModel().Select | self.table.selectionModel().Rows)
+        self._syncing = False
+
+    def _table_selected(self):
+        if getattr(self, "_syncing", False):
+            return
+        self._syncing = True
+        ids = {id(m) for m in self.table.selected_payloads()}
+        for i in range(self.gallery.count()):
+            it = self.gallery.item(i)
+            it.setSelected(id(it.data(Qt.UserRole)) in ids)
+            if it.isSelected():
+                self.gallery.scrollToItem(it)
+        self._syncing = False
+        sel = self.table.selected_payloads()
+        self._detail(sel[0] if sel else None)
+
+    def _detail(self, m):
+        while self.strip.count():
+            w = self.strip.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if m is None:
+            self.preview.setText("Select a result")
+            self.detail.set_items([])
+            self.answer.setText("")
+            return
+        pm = _pixmap(self._thumb(m))
+        self.preview.setPixmap(pm.scaled(self.preview.width(), self.preview.height(),
+                                         Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                               if not pm.isNull() else QPixmap())
+        # Film strip: the frames around the hit, to see what happens over time.
+        for k in range(m.frame - 3, m.frame + 4):
+            data = self._thumb(m, k)
+            if data is None:
+                continue
+            lab = QLabel()
+            lab.setPixmap(_pixmap(data).scaledToWidth(64, Qt.SmoothTransformation))
+            src = self.index.by_stem.get(m.stem)
+            lab.setToolTip(f"{float(src.t[k]):.1f} s" + ("  ← best frame" if k == m.frame else ""))
+            if k == m.frame:
+                lab.setStyleSheet("border: 2px solid palette(highlight);")
+            self.strip.addWidget(lab)
+        items = [("When", (m.time or "?").replace("T", " ")), ("Clip", Path(m.clip_source or m.source).name),
+                 ("In clip", f"{m.clip_offset:.1f} s"), ("Span", f"{m.start:.0f}–{m.end:.0f} s"),
+                 ("Score", f"{m.score:.4f}"), ("Model match", f"{m.prob:.1%}"),
+                 ("Speed", f"{m.speed_kmh:.0f} km/h" if m.speed_kmh is not None else "no GPS"),
+                 ("Kind", m.kind + (" · locked" if m.locked else ""))]
+        if m.combined_offset is not None:
+            items.append(("Combined video", f"{Path(m.combined).name} @ {fmt_secs(m.combined_offset)}"))
+        if m.braking:
+            items.append(("Hard brake", m.braking))
+        if m.boosts:
+            items.append(("Boosts", ", ".join(m.boosts)))
+        self.detail.set_items(items)
+        txt = []
+        if m.recheck:
+            txt.append(f"<b>Vision model</b> ({m.recheck.get('model', '').split('/')[-1]}): "
+                       f"{m.recheck.get('answer', '')}")
+        if m.said:
+            txt.append(f"<b>Said nearby:</b> {m.said}")
+        self.answer.setText("<br>".join(txt))
+
+    def _open(self, m):
+        if m is None:
+            return
+        p = m.combined or m.clip_source or m.source
+        if p and Path(p).exists():
+            open_path(p)
+        else:
+            self._set_status(f"File not found: {p}")
+
+    def _add_to_timeline(self, moments):
+        if not moments:
+            self._set_status("Select results first (Ctrl/Shift-click for several).")
+            return
+        self.ctx.add_timeline_markers([m.marker() for m in moments])
+        self._set_status(f"Added {len(moments)} marker(s) to the Trip Viewer's “Search hits” lane. "
+                         "Open the trip there to see them.")
+        self.ctx.status.emit(f"Added {len(moments)} search hit(s) to the timeline")
+
+    def _clear_timeline(self):
+        self.ctx.clear_timeline_markers()
+        self._set_status("Timeline markers cleared.")
+
+    def _set_status(self, text: str):
+        self.status.setText(text)
