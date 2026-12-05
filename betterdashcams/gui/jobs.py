@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .widgets import install_copy
+
 PROGRESS_RE = re.compile(r"^\s*\[(\d+)/(\d+)\]")
 
 QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
@@ -246,6 +248,7 @@ class JobsPanel(QWidget):
             hh.setSectionResizeMode(i, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(len(self.COLS) - 1, QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self._show_selected)
+        install_copy(self.table)
 
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 9))

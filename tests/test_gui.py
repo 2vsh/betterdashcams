@@ -213,3 +213,21 @@ def test_viewer_takes_markers_from_other_pages(app, tmp_path):
     win.ctx.clear_timeline_markers()
     assert page.data.lane_counts()["search"] == 0
     win.close()
+
+
+def test_copy_selected_rows(app):
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import QItemSelectionModel
+    from betterdashcams.gui.widgets import DataTable, table_text
+    t = DataTable(["Time", "Clip", "Text"])
+    t.set_rows([["12:00:01", "a", "hello\tthere"], ["12:00:05", "b", "turn left"],
+                ["12:00:09", "c", "red light"]])
+    t.selectRow(0)
+    t.selectionModel().select(t.model().index(2, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    assert table_text(t) == "12:00:01\ta\thello there\n12:00:09\tc\tred light\n"
+    assert table_text(t, headers=True).startswith("Time\tClip\tText\n")
+    assert table_text(t, columns=[2]) == "hello there\nred light\n"
+    t.setRowHidden(2, True)  # filtered out rows are not copied
+    assert table_text(t) == "12:00:01\ta\thello there\n"
+    t.actions()[0].trigger()  # the Cmd/Ctrl+C action
+    assert QGuiApplication.clipboard().text() == "12:00:01\ta\thello there\n"
