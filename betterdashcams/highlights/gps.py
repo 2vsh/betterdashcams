@@ -26,6 +26,7 @@ import datetime as dt
 import os
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 from typing import BinaryIO, Iterator
 
 KNOTS_TO_KMH = 1.852
@@ -131,3 +132,65 @@ def camera_utc_offset(track: list[GpsFix], local_start: dt.datetime) -> dt.timed
             continue  # implausible zone, or the camera clock is minutes off
         return dt.timedelta(seconds=quarters * 900)
     return None
+
+
+# ------------------------------------------------------------ saved tracks
+#
+# The track lives only inside the original clip, which the camera overwrites
+# when the card loops and which `bdc combine` does not copy. These helpers turn
+# a track into plain JSON rows (kept in the combine sidecar) and back.
+
+def track_to_rows(track: list[GpsFix]) -> dict:
+    """``{"blocks": n, "fixes": [[index, utc, lat, lon, kmh, bearing], ...]}``,
+    valid fixes only; ``blocks`` keeps the length so gaps survive."""
+    rows = []
+    for f in track:
+        if not f.valid or f.lat is None or f.lon is None:
+            continue
+        rows.append([f.index, f.utc.isoformat().replace("+00:00", "Z") if f.utc else None,
+                     round(f.lat, 6), round(f.lon, 6),
+                     round(f.speed_kmh, 2) if f.speed_kmh is not None else None,
+                     round(f.bearing, 1) if f.bearing is not None else None])
+    return {"blocks": len(track), "fixes": rows}
+
+
+def track_from_rows(saved: dict) -> list[GpsFix]:
+    """Inverse of ``track_to_rows``: one GpsFix per block, invalid where no fix was saved."""
+    n = int(saved.get("blocks") or 0)
+    rows = saved.get("fixes") or []
+    n = max(n, max((int(r[0]) + 1 for r in rows), default=0))
+    out = [GpsFix(i, None, False, None, None, None, None) for i in range(n)]
+    for r in rows:
+        i, utc, lat, lon, kmh, bearing = (list(r) + [None] * 6)[:6]
+        when = None
+        if utc:
+            try:
+                when = dt.datetime.fromisoformat(str(utc).replace("Z", "+00:00"))
+            except ValueError:
+                when = None
+        out[int(i)] = GpsFix(int(i), when, True, lat, lon, kmh, bearing)
+    return out
+
+
+def write_gpx(path: str | os.PathLike, points: list[tuple[GpsFix, dt.datetime | None]],
+              name: str = "") -> int:
+    """Write a GPX 1.1 track. ``points`` = (fix, fallback UTC time) in order.
+    Returns how many points were written (0 = no file written)."""
+    from xml.sax.saxutils import escape
+    pts = []
+    for f, fallback in points:
+        if not f.valid or f.lat is None or f.lon is None:
+            continue
+        when = f.utc or fallback
+        t = f"<time>{when.astimezone(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}</time>" if when else ""
+        pts.append(f'      <trkpt lat="{f.lat:.6f}" lon="{f.lon:.6f}">{t}</trkpt>')
+    if not pts:
+        return 0
+    text = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<gpx version="1.1" creator="betterdashcams" xmlns="http://www.topografix.com/GPX/1/1">\n'
+            f"  <trk><name>{escape(name)}</name>\n    <trkseg>\n"
+            + "\n".join(pts) + "\n    </trkseg>\n  </trk>\n</gpx>\n")
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return len(pts)

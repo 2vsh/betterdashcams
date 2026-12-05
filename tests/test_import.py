@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -255,7 +256,7 @@ def test_library_store(tmp_path, monkeypatch):
     set_default_library(lib.root)
     assert default_library() == lib.root
     monkeypatch.setenv("BDC_LIBRARY", "/elsewhere")
-    assert str(default_library()) == "/elsewhere"
+    assert default_library() == Path("/elsewhere")
 
 
 def test_import_stores_gps(tmp_path):
