@@ -72,6 +72,13 @@ class AppContext(QObject):
     #  "source": clip path str, "offset": s into that clip, "duration": s,
     #  "score": float, "note": str}. Only time or source+offset is required.
     timeline_markers_added = Signal(object)
+    # Ask the main window to show a page (by its title).
+    page_requested = Signal(str)
+    # Open a trip in the Trip Viewer at a moment. The dict holds:
+    # {"key": (trip label, camera) as in the viewer's trip list,
+    #  "clips": [Clip, ...] (used when the key isn't in that list), "title": str,
+    #  "source": clip path str, "offset": seconds into that clip}.
+    viewer_requested = Signal(object)
 
     def __init__(self, jobs: JobManager | None = None, parent=None):
         super().__init__(parent)
@@ -85,6 +92,10 @@ class AppContext(QObject):
         markers = list(markers)
         self.timeline_markers.extend(markers)
         self.timeline_markers_added.emit(markers)
+
+    def open_in_viewer(self, request: dict) -> None:
+        self.page_requested.emit("Trip Viewer")
+        self.viewer_requested.emit(request)
 
     def clear_timeline_markers(self) -> None:
         self.timeline_markers.clear()

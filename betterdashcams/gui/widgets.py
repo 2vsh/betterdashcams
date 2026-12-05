@@ -74,8 +74,9 @@ class PathPicker(QWidget):
 class StatGrid(QFrame):
     """A compact grid of label: value pairs."""
 
-    def __init__(self, columns: int = 4, parent=None):
+    def __init__(self, columns: int = 4, parent=None, wrap: bool = False):
         super().__init__(parent)
+        self.wrap = wrap  # let long values wrap instead of widening the window
         self.setFrameShape(QFrame.StyledPanel)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(8, 6, 8, 6)
@@ -103,6 +104,7 @@ class StatGrid(QFrame):
             key.setStyleSheet("color: palette(placeholder-text);")
             val = QLabel(f"<b>{v}</b>")
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            val.setWordWrap(self.wrap)
             self._values.append(val)
             self.grid.addWidget(key, r, c * 2, Qt.AlignRight)
             self.grid.addWidget(val, r, c * 2 + 1, Qt.AlignLeft)
