@@ -19,6 +19,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     from .combine import command as combine_cmd
     combine_cmd.add_parser(sub)
+    from .transcribe import cli as transcribe_cmd
+    transcribe_cmd.add_parser(sub)
     # Other features: add `from .<feature> import command; command.add_parser(sub)` here.
 
     return parser
