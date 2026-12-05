@@ -160,9 +160,22 @@ if errorlevel 1 goto :fail
 
 rem ---------------------------------------------------------------- PATH
 echo [4/4] Adding bdc to your user PATH
+rem Puts this copy's .venv\Scripts first on the user PATH and removes entries
+rem left by older copies of betterdashcams (another folder with a bdc.exe in
+rem its .venv\Scripts, or one that has since been deleted), so "bdc" always
+rem runs the copy installed last. Reads/writes the raw registry value so
+rem %%VARIABLE%% entries in your PATH are kept as they are.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$d = $env:VENV + '\Scripts'; $p = [Environment]::GetEnvironmentVariable('Path','User'); if (-not $p) { $p = '' };" ^
-  "if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $d).TrimStart(';'), 'User'); 'Added ' + $d } else { 'Already on PATH' }"
+  "$new = Join-Path $env:VENV 'Scripts'; $key = Get-Item 'HKCU:\Environment';" ^
+  "$raw = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames');" ^
+  "$keep = @(); $removed = @();" ^
+  "foreach ($e in ($raw -split ';')) { if (-not $e) { continue };" ^
+  "  $x = [Environment]::ExpandEnvironmentVariables($e).TrimEnd('\');" ^
+  "  $old = $x -like '*\.venv\Scripts' -and ((Test-Path (Join-Path $x 'bdc.exe')) -or ((-not (Test-Path $x)) -and $x -like '*betterdashcams*'));" ^
+  "  if ($x -ieq $new) { continue } elseif ($old) { $removed += $x } else { $keep += $e } };" ^
+  "Set-ItemProperty -Path 'HKCU:\Environment' -Name Path -Type ExpandString -Value ((@($new) + $keep) -join ';');" ^
+  "[Environment]::SetEnvironmentVariable('BDC_PATH_REFRESH', '1', 'User'); [Environment]::SetEnvironmentVariable('BDC_PATH_REFRESH', $null, 'User');" ^
+  "foreach ($r in $removed) { '       Removed old copy from PATH: ' + $r }; '       bdc now runs from ' + $new"
 
 rem Double-clickable terminal with bdc ready to go.
 set "TERM_BAT=%ROOT%\bdc-terminal.bat"
