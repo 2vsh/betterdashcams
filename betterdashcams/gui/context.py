@@ -74,6 +74,8 @@ class AppContext(QObject):
     timeline_markers_added = Signal(object)
     # Ask the main window to show a page (by its title).
     page_requested = Signal(str)
+    # Show the Help page at the topic for this page title (see show_help).
+    help_requested = Signal(str)
     # Open a trip in the Trip Viewer at a moment. The dict holds:
     # {"key": (trip label, camera) as in the viewer's trip list,
     #  "clips": [Clip, ...] (used when the key isn't in that list), "title": str,
@@ -96,6 +98,11 @@ class AppContext(QObject):
     def open_in_viewer(self, request: dict) -> None:
         self.page_requested.emit("Trip Viewer")
         self.viewer_requested.emit(request)
+
+    def show_help(self, page_title: str = "") -> None:
+        """Switch to the Help page at the topic for ``page_title``."""
+        self.page_requested.emit("Help")
+        self.help_requested.emit(page_title)
 
     def clear_timeline_markers(self) -> None:
         self.timeline_markers.clear()

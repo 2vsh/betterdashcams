@@ -1,367 +1,548 @@
 # betterdashcams
 
-All in one toolkit for dashcam footage. First feature: join the camera's
-1-minute loop clips into one video per trip, without re-encoding.
+One program for everything you do with dashcam footage: join the camera's
+1-minute clips into one video per drive, play a whole trip with every event
+marked on the timeline, see all your drives on a map, transcribe what was said,
+find the moments worth keeping, and search your footage by describing what
+happened ("a cyclist at night").
 
-## Download the app (no Python needed)
+Everything runs on your own computer. The SD card is only ever read.
 
-Ready-made builds are on the [Releases page](https://github.com/2vsh/betterdashcams/releases):
-`nightly` is rebuilt from `main` each night it changes, and `v*` tags are stable releases.
+![The Trip Viewer: a whole trip with speed, hard brakes, speech and highlights on the timeline](docs/screenshots/trip-viewer.png)
+
+**Contents:**
+[Download the app](#download-the-app) ·
+[Install from source](#install-from-source) ·
+[Quickstart](#quickstart) ·
+[The desktop app](#the-desktop-app) ·
+[Card](#card) ·
+[Trips and combine](#trips-and-combine) ·
+[Trip Viewer](#trip-viewer) ·
+[Map](#map) ·
+[Transcribe](#transcribe) ·
+[Highlights](#highlights) ·
+[Event Search](#event-search) ·
+[Export reels and clips](#export-reels-and-clips) ·
+[Incident report](#incident-report) ·
+[Driving stats](#driving-stats) ·
+[Importing footage](#importing-footage) ·
+[Troubleshooting](#troubleshooting) ·
+[For developers](#for-developers)
+
+## Download the app
+
+No Python needed. Ready-made builds are on the
+[Releases page](https://github.com/2vsh/betterdashcams/releases): `nightly` is
+rebuilt from `main` each night it changes, and `v*` tags are stable releases.
 FFmpeg is included.
 
 | System | File | First open |
 | --- | --- | --- |
-| **macOS** (Apple Silicon) | `Betterdashcams-<version>-macOS-arm64.zip` | Unzip, drag `Betterdashcams.app` to Applications. It is not notarized, so macOS blocks the first open: System Settings > Privacy & Security > **Open Anyway** (or `xattr -dr com.apple.quarantine /Applications/Betterdashcams.app`). |
-| **Windows** (x64) | `Betterdashcams-<version>-Windows-x64.zip` | Unzip anywhere, run `Betterdashcams.exe`. On a SmartScreen warning: More info > Run anyway. |
+| **macOS** (Apple Silicon) | `Betterdashcams-<version>-macOS-arm64.zip` | Unzip, drag `Betterdashcams.app` to Applications. It is not notarized, so macOS blocks the first open: System Settings → Privacy & Security → **Open Anyway** (or `xattr -dr com.apple.quarantine /Applications/Betterdashcams.app`). |
+| **Windows** (x64) | `Betterdashcams-<version>-Windows-x64.zip` | Unzip anywhere and run `Betterdashcams.exe`. On a SmartScreen warning: More info → Run anyway. |
 
-Transcription and event search are too big to ship (PyTorch alone is 1-4 GB),
+Transcription and Event Search are too big to ship (PyTorch alone is 1-4 GB),
 so the app downloads them the first time you need them: the **Install
 transcription** / **Install event search** buttons on those pages, or
 `bdc extras install transcribe` / `bdc extras install search`. They go into a
 per-user folder (`%LOCALAPPDATA%\betterdashcams\extras` on Windows,
-`~/Library/Application Support/betterdashcams/extras` on macOS);
-`bdc extras` lists what is installed and `bdc extras reset` deletes it all.
+`~/Library/Application Support/betterdashcams/extras` on macOS); `bdc extras`
+lists what is installed and `bdc extras reset` deletes it all.
 
 The app also contains the command line: `bdc.exe` next to `Betterdashcams.exe`,
 or `Betterdashcams.app/Contents/MacOS/bdc` on a Mac.
 
+**No dashcam card handy?** `bdc demo-card ~/demo-card` writes a small made-up
+card (real clips with GPS, a hard brake, a locked clip, a horn) to try every
+page on.
+
 ## Install from source
 
-Download the repo (Code > Download ZIP, or `git clone`) and unzip it somewhere
-permanent. Then run the installer for your system:
+For Linux, or to run the latest code. Download the repo (**Code → Download ZIP**, or `git clone`) and unzip it
+somewhere permanent. Then run the installer for your system:
 
 | System | How |
 | --- | --- |
 | **Windows** | Double-click `install.bat` |
-| **macOS** | Double-click `install.command` (the first time: right-click > Open), or run `bash install.sh` in Terminal |
+| **macOS** | Double-click `install.command` (the first time: right-click → Open), or run `bash install.sh` in Terminal |
 | **Linux** | Run `bash install.sh` in a terminal |
 
-`install.sh` checks whether it is on macOS or Linux (and hands over to
-`install.bat` if run from Git Bash on Windows). Every installer:
+Every installer:
 
 1. installs Python 3.10+ and FFmpeg if they are missing (winget on Windows,
-   Homebrew on macOS, apt / dnf / pacman / zypper on Linux, asking first),
-2. creates a private environment in `.venv` and installs `bdc` with
+   Homebrew on macOS, apt / dnf / pacman / zypper on Linux), asking first,
+2. creates a private environment in `.venv` and installs the `bdc` command with
    transcription and the desktop app,
-3. with an NVIDIA GPU (Windows and Linux), also installs the CUDA 12 / cuDNN 9
-   libraries (the `[gpu]` extra, about 1 GB) and runs a quick GPU test,
-4. puts `bdc` on your PATH and adds a "Betterdashcams" launcher (desktop and
-   Start menu on Windows, `~/Applications` on macOS, the applications menu on Linux).
+3. with an NVIDIA GPU (Windows and Linux), also installs the CUDA libraries
+   for fast transcription (about 1 GB) and runs a quick GPU test,
+4. asks whether to install Event Search (PyTorch, a few GB),
+5. puts `bdc` on your PATH and adds a **Betterdashcams** launcher (desktop and
+   Start menu on Windows, `~/Applications` on macOS, the applications menu on
+   Linux).
 
-Only an up-to-date NVIDIA driver is needed for the GPU, no CUDA Toolkit. On a
-fast card, `bdc transcribe <card> -o out --model large-v3 --compute-type float16`
-is quick and the most accurate. Macs transcribe on the CPU. Re-run the
-installer after updating the code; it is safe to run more than once.
+Only an up-to-date NVIDIA driver is needed for the GPU, not the CUDA Toolkit.
+Macs transcribe on the CPU. Re-run the installer after updating the code; it is
+safe to run more than once.
 
-Manual install: Python 3.10+, FFmpeg on PATH, then
-`pip install -e '.[transcribe,gui]'` (add `,gpu` for NVIDIA).
+**Manual install:** Python 3.10+, FFmpeg on your PATH, then
+`pip install -e '.[transcribe,gui]'` (add `,gpu` for an NVIDIA card).
 
-```sh
-pip install -e .
-bdc trips /Volumes/Untitled                  # list trips found on the card
-bdc combine /Volumes/Untitled -o ~/Movies/dashcam            # join every trip
-bdc combine /Volumes/Untitled -o out --date 2026-12-04       # one day
-bdc combine /Volumes/Untitled -o out --trip 2026-12-04_125413 --dry-run  # preview one trip (ID from `bdc trips`)
-```
+## Quickstart
 
-## Import (plug in the card)
+1. Put the dashcam's SD card in your computer.
+2. Open **Betterdashcams** (the downloaded app, the launcher the installer
+   made, or `bdc gui`).
+3. Type or browse to the card at the top of the window: `E:\` on Windows,
+   `/Volumes/Untitled` on a Mac, `/media/<you>/<card>` on Linux.
+4. Open **Trip Viewer**, pick a trip and press Play. Speed, hard brakes and
+   locked clips are on the timeline straight away.
+5. Keep the footage before the card loops over it: on the **Import** page pick
+   a library folder and tick *Import automatically*. From then on, plugging in
+   the card copies everything new (see [Importing footage](#importing-footage)).
 
-```sh
-bdc import auto -l D:\Dashcam --then all     # copy new footage, then combine + transcribe + highlights
-bdc import /Volumes/Untitled -l ~/Dashcam -n  # preview what would be copied
-bdc import-check auto -l ~/Dashcam            # is every file on the card in the library? (safe to wipe)
-bdc import-watch -l ~/Dashcam --then all      # leave running: imports each time the card is inserted
-bdc cards                                     # which mounted volumes look like the dashcam card
-```
-
-The **Import** page in the app does the same: it watches for the card (a
-volume with `DCIM/Movie` holding camera-named files) on macOS, Windows and
-Linux and imports it as soon as it's plugged in.
-
-* **Library.** A folder on your computer or an external drive. `DCIM/` inside it
-  mirrors the card, so every command and page can use the library like a card
-  ("Browse library"). Outputs go to `Combined/`, `Transcripts/`, `Highlights/`.
-* **Verified.** Each file is copied to a `.part` file, read back and compared
-  (BLAKE2b) with the bytes read from the card before it counts as imported.
-* **Deduplicated.** Files already in the library are skipped. A clip the camera
-  locked later (moved into `RO`) is moved to `RO` in the library too. A different
-  file with the same name is kept under `Conflicts/`, never overwritten.
-* **Disk space.** Import stops before the library drive drops below *Keep free*
-  (default 5 GB). Combined videos take about as much space again as the clips.
-* **Never deletes from the card.** `bdc import-check` re-reads the whole card and
-  says "safe to wipe" only when every clip and photo is in the library byte for
-  byte. Then format the card in the camera's menu.
-* **Shared library store** (`<library>/.bdc/library.db`, `betterdashcams/library.py`):
-  every clip by a stable ID (the camera's file stem), its duration and per-second
-  GPS, per-clip results of other features, and the import history. New features
-  should read from here rather than re-scanning the card.
-
-## Desktop app
+From the command line, the same card works with every command:
 
 ```sh
-pip install -e '.[gui,transcribe]'
-bdc gui            # or: bdc-gui
+bdc trips /Volumes/Untitled                            # list the drives on the card
+bdc combine /Volumes/Untitled -o ~/Movies/dashcam      # one video per drive
+bdc highlights /Volumes/Untitled -o highlights         # cut the best moments
+bdc transcribe /Volumes/Untitled -o transcripts        # what was said, with times
+bdc search "a cyclist at night"                        # after `bdc index`
 ```
 
-On Windows, `install.bat` sets everything up and puts a **Betterdashcams**
-shortcut on the desktop. The app uses Qt (PySide6), so it looks native on macOS
-and Windows. It has a page per feature:
+Every command has `-h` with all its options.
 
-* **Card**: totals, a per-day breakdown and every clip on the card (filterable,
-  double-click to play).
-* **Trips & Combine**: trips with length, size, locked clips, gaps and whether
-  they are already combined; pick some (or all) and combine.
-* **Transcribe**: run Whisper with any model/device, see coverage of the card,
-  and search everything that was said.
-* **Trip Viewer**: play a whole trip as one scrubbable video, either the raw
-  1-minute clips straight off the card (played back to back, no combining
-  needed) or a combined `trip_….mp4` (its `.json` sidecar maps it back to the
-  clips). The timeline under the video has a speed curve and a lane per event
-  type: highlight moments, hard brakes (from GPS, found automatically), loud
-  spikes, keywords and every spoken line (from transcripts), locked clips and
-  recording gaps. Click or drag to scrub, wheel to zoom, `[` `]` to jump between
-  events. The side panel shows clock time, clip, speed, GPS position (with map
-  links), heading, distance, a small route map and a table of every event.
-  Loud spikes need audio analysis, so **Find highlights for this trip** runs
-  `bdc highlights` on just that trip in the Jobs panel. Video playback needs Qt
-  Multimedia (`PySide6-Addons`, part of the `gui` extra).
-* **Map**: every trip's GPS route on one map, from the footage library (all
-  imported trips) plus whatever is on the card. Filter by date (or last 7/30/90
-  days), drive/parking, a named place ("trips that pass near Home") or an area
-  you draw with Shift+drag. Pins mark highlight moments (◆, from
-  `highlights.json`), hard brakes, locked clips (■) and Event Search hits.
-  Colour routes by trip or by speed. Hover for details; double-click a route or
-  pin (or a row in the Trips / Pins tables) to open the Trip Viewer at that
-  moment. The Places tab names places (right-click the map → *Add a place
-  here*) and lists frequent stops, i.e. where trips most often start and end.
-  The street map comes from OpenStreetMap tiles: only what's on screen is
-  downloaded, two at a time, cached on disk for 30 days. Untick *Map tiles* to
-  stay fully offline (routes on a plain grid). GPS read from card clips is
-  cached too, so only new clips are parsed.
-* **Export**: make a highlight reel from `highlights.json` (pick moments or take
-  the top N) or export one stretch of footage, with speed, date/time, a mini-map
-  and a label burned in. Shows which clips each export uses, GPS coverage and top
-  speed before you start, renders a **Preview frame** with the overlay, and lists
-  past exports. See [Export](#export-reels-and-clips).
-* **Stats**: distance, driving and moving time, average and top speed, hard
-  brakes and locked clips per day, week, month or trip, from the footage
-  library. A bar chart of any of those per period (click a bar to list its
-  trips), minutes at each speed and moving time by hour of day, a table of
-  periods, every trip and every hard brake (double-click to watch it in the
-  Trip Viewer). km or miles; hard-brake threshold adjustable.
+## The desktop app
 
-Long work runs in the **Jobs** panel at the bottom as a `bdc ...` subprocess, so
-the window never freezes, jobs queue up and can be cancelled, and each job shows
-progress, elapsed time, ETA and its full log (including the exact command, so
-you can rerun it in a terminal).
+![The app window: page list on the left, the card at the top, jobs at the bottom](docs/screenshots/card.png)
 
-The card is only read. `bdc combine` refuses to write inside it.
+* **The card** goes in the box at the top. Every page reads from it. **Rescan**
+  after you re-insert the card.
+* **Pages** are listed on the left (`Ctrl+1` … `Ctrl+9` switch between them).
+* **Jobs** at the bottom: slow work (combining, transcribing, highlights,
+  indexing) runs there as a background `bdc …` process, so the window never
+  freezes. Jobs queue up, can be cancelled, and show progress, elapsed time, an
+  ETA and their full log, starting with the exact command so you can rerun it
+  in a terminal.
+* **Help:** press `F1`, or the **?** next to a page's title, for help on that
+  page. The **Help** page has every topic and a search box. Most buttons and
+  tables explain themselves when you hover over them.
+* The status bar shows whether FFmpeg was found.
 
-## How clips become trips
+## Card
 
-* Clips are read from `DCIM/Movie`, `DCIM/Movie/RO` (locked event clips, which
-  the camera moves out of the loop folder, so they are put back in place) and
-  `DCIM/Movie/Parking`. macOS `._*` files are ignored.
-* Names look like `2026_1204_165445_034264F.MP4`: start time, sequence number,
-  `P` for parking mode, then the camera (`F` front; `R` rear and `I` interior
-  are assumed for multi-camera models).
-* A gap of more than `--gap` seconds (default 120) between clips starts a new
-  trip. Parking footage is left out unless `--kind parking` or `--kind all`.
-* Each camera gets its own file: `trip_2026-12-04_125413_F.mp4`, plus a
-  `.json` sidecar listing each source clip and its offset in the joined video.
-* Clips are joined with stream copy (no quality loss). Unreadable clips are
-  skipped and listed in the sidecar. If codec settings change mid-trip the
-  output is split into `_part1`, `_part2`, ...
+Everything on the card: totals, a breakdown per day, and a table of every clip
+and photo. Type in the filter box to narrow it (`locked`, `12-04 16:`,
+`parking`), double-click a clip to play it, `Ctrl+C` copies selected rows.
 
-* The camera's per-second GPS track is not part of the joined video, so it is
-  saved next to it: per clip in the `.json` sidecar (the Trip Viewer uses it
-  after the card has looped over the originals) and as a `.gpx` track for
-  maps and other apps.
+How the camera stores footage:
+
+* `DCIM/Movie` holds the loop recording, `DCIM/Movie/RO` the clips the camera
+  *locked* (after a bump or the lock button), `DCIM/Movie/Parking` parking
+  mode, and `DCIM/Photo` photos. macOS `._*` files are ignored.
+* Names look like `2026_1204_165445_034264F.MP4`: the start time, a sequence
+  number, `P` for parking, then the camera (`F` front; `R` rear and `I`
+  interior on multi-camera models).
+* Each clip also holds one GPS fix a second (position, speed, heading), which
+  the Trip Viewer, Map, Highlights and Event Search read.
+
+## Trips and combine
+
+![Trips & Combine: every drive with its length, gaps and locked clips](docs/screenshots/combine.png)
+
+The camera records 1-minute clips. Clips with less than the **gap** (default
+120 s) between them form one trip. The **Trips & Combine** page lists every trip
+with its length, size, locked clips, recording gaps and whether it is already
+combined. Pick some (or all) and press **Combine selected**; **Dry run** shows
+what would be written first.
+
+* Each camera gets its own file, e.g. `trip_2026-12-04_125413_F.mp4`, plus a
+  `.json` sidecar listing each source clip and where it starts in the video.
+* Clips are joined with stream copy: fast, and no quality loss. Unreadable
+  clips are skipped and listed in the sidecar. If the camera's settings changed
+  mid-trip the output is split into `_part1`, `_part2`, …
+* Locked clips are put back in their place in the trip. Parking footage is left
+  out unless you choose `--kind parking` or `all`.
+* The camera's per-second GPS is not part of the joined video, so it is saved
+  next to it: per clip in the `.json` sidecar (the Trip Viewer still shows
+  speed and position after the card has looped over the originals) and as a
+  `.gpx` track for maps and other apps.
 * `--faststart` puts the MP4 index at the front for web streaming. It is off by
   default because it writes each (multi-GB) file a second time.
 
-## Highlights
-
 ```sh
-bdc highlights /Volumes/Untitled --date 2026-12-04 -o highlights        # one day
-bdc highlights /Volumes/Untitled --top 20 --no-cut                       # just list the best 20
-bdc highlights /Volumes/Untitled --transcripts transcripts --keywords "watch out,whoa,holy"
+bdc trips /Volumes/Untitled                                # every trip with its ID
+bdc combine /Volumes/Untitled -o out --date 2026-12-04     # one day
+bdc combine /Volumes/Untitled -o out --trip 2026-12-04_125413 --dry-run   # one trip, by its ID
+bdc combine <library> -o out --update     # re-join trips that gained clips since
 ```
 
-Finds moments worth a look and cuts a 20 second clip around each one (10 s
-before, 10 s after; stream copy, so it is fast and lossless). Signals:
+A trip's ID is its start time, so it stays the same when the card loops
+(row numbers shift). `bdc combine` refuses to write inside the card.
 
-* **Hard braking** from the GPS speed the camera embeds in every clip (one fix a
-  second, `highlights/gps.py`). Default 0.35 g over 2 s. Single-second GPS
-  dropouts to 0 km/h are filtered out.
-* **Loud spikes** (honks, shouts, bangs): 15 dB above the clip's own road noise
-  and at least -18 dBFS.
-* **Keywords** in `bdc transcribe` output (`./transcripts` is used if present).
-* **Locked clips**: this camera saves no raw G-sensor data, but it moves clips it
-  locked (G-sensor bump or the lock button) to `RO/`. Those score extra.
+## Trip Viewer
 
-Each moment gets a score (braking 3, keyword 2, locked 2, loud 1 to 2.5, summed
-when several happen together); `--min-score` (default 2) and `--top` choose
-which get cut. Everything found is in `highlights.json`. GPS and loudness are
-cached in `<out>/.cache`, so re-running with other thresholds is instant. All
-thresholds are first guesses from one day of footage; see `bdc highlights -h`.
+![Trip Viewer](docs/screenshots/trip-viewer.png)
 
-## Export (reels and clips)
+Plays a whole trip as one video you can scrub: either the raw 1-minute clips
+straight off the card (played back to back, no combining needed) or a combined
+`trip_….mp4` (**Open combined video…**).
+
+**The timeline** under the video has a speed curve and a lane per kind of event,
+each of which you can switch off:
+
+* **Highlights** from `bdc highlights`,
+* **Hard brakes**, found from the GPS speed automatically,
+* **Loud** spikes (honks, shouts, bangs),
+* **Keywords** and every **spoken line**, from transcripts,
+* **Locked** clips and recording **gaps**,
+* markers other pages added, such as **Event Search** hits.
+
+| Key | Does |
+| --- | --- |
+| `Space` or `K` | play / pause |
+| `←` `→` | back / forward 5 s (`Shift` for 1 s) |
+| `J` `L` | back / forward 10 s |
+| `[` `]` | previous / next event |
+| `+` `-` `F` | zoom in / out / whole trip |
+| wheel, `Shift`+wheel | zoom, pan |
+
+The side panel shows the clock time, clip, speed, GPS position (with map
+links), heading, distance, a small route map and a table of every event
+(double-click to jump there). **Find highlights for this trip** runs highlight
+detection on just this trip, which adds the loud spikes. **Find moments**
+searches the open trip by description (see [Event Search](#event-search)).
+**Incident report** makes a PDF of the moment on screen (see
+[Incident report](#incident-report)).
+
+Video playback needs Qt Multimedia (`PySide6-Addons`, part of the `gui` extra,
+which the installers include).
+
+## Map
+
+![Map: every trip's route, with pins for hard brakes and highlights](docs/screenshots/map.png)
+
+Every trip's GPS route on one map, from the footage library (everything you
+have imported) plus whatever is on the card.
+
+* **Filter** by date (or the last 7/30/90 days), drive or parking, only trips
+  with pins, a named place ("trips that pass near Home"), or an area you draw
+  with `Shift`+drag.
+* **Pins** mark highlight moments (◆), hard brakes, locked clips (■) and Event
+  Search hits.
+* **Colour** routes by trip or by speed. Hover for details.
+* **Double-click** a route or pin (or a row in the Trips / Pins tables) to open
+  the Trip Viewer at that moment.
+* **Places:** right-click the map → *Add a place here* to name it. The
+  *Frequent stops* table lists where trips most often start and end.
+
+The street map comes from OpenStreetMap: only what's on screen is downloaded,
+two tiles at a time, and cached for 30 days. Untick **Map tiles** to stay fully
+offline (routes on a plain grid). GPS read from card clips is cached, so only
+new clips are parsed.
+
+## Transcribe
+
+![Transcribe: run Whisper and search everything that was said](docs/screenshots/transcribe.png)
+
+Turns what was said in the car into text with timestamps, offline, with
+[Whisper](https://github.com/SYSTRAN/faster-whisper). On the **Transcribe**
+page choose a model and press **Transcribe card**; the lower half searches
+everything that was said (double-click a line to open its clip).
+
+* `small` is the default. On an NVIDIA card, `large-v3` with compute type
+  `float16` is quick and the most accurate.
+* Clips that already have a transcript are skipped, so re-running only does
+  new ones. **Redo done clips** (`--force`) redoes them.
+* Low-confidence lines (Whisper inventing words over road noise) are dropped
+  unless you tick **Keep low-confidence**.
+* Output per clip: `<clip>.json` and `<clip>.srt`, plus `index.jsonl` and
+  `transcript.txt` for the whole card with clock times.
 
 ```sh
-bdc export reel ~/Dashcam                                   # library: every moment in Highlights/highlights.json
+bdc transcribe /Volumes/Untitled -o transcripts --since 2026-12-04
+bdc transcribe /Volumes/Untitled -o out --model large-v3 --compute-type float16
+bdc transcribe-search "watch out" -o transcripts
+```
+
+Transcripts feed keyword highlights, the speech lane in the Trip Viewer and
+the "Boost if said" option in Event Search.
+
+## Highlights
+
+Finds moments worth a look and cuts a 20 second clip around each one (10 s
+before, 10 s after; stream copy, so fast and lossless).
+
+| Signal | How it is found | Score |
+| --- | --- | --- |
+| Hard braking | GPS speed drops 0.35 g over 2 s (single-second GPS dropouts ignored) | 3 |
+| Keyword | a word like "watch out" in the transcripts | 2 |
+| Locked clip | the camera moved it to `RO/` after a bump or the lock button | 2 |
+| Loud spike | honk, shout or bang: 15 dB over the clip's road noise and at least -18 dBFS | 1 to 2.5 |
+
+Scores add up when several happen together. `--min-score` (default 2) and
+`--top` choose which get cut. Everything found is in `highlights.json`, which
+the Trip Viewer and Map read. GPS and loudness are cached in `<out>/.cache`, so
+re-running with other thresholds is instant.
+
+```sh
+bdc highlights /Volumes/Untitled --date 2026-12-04 -o highlights
+bdc highlights /Volumes/Untitled --top 20 --no-cut      # just list the best 20
+bdc highlights /Volumes/Untitled --keywords "watch out,whoa,holy"
+```
+
+In the app, **Find highlights for this trip** in the Trip Viewer runs it for
+one trip. The thresholds are first guesses from one day of footage; see
+`bdc highlights -h` to tune them.
+
+## Event Search
+
+![Event Search: matching moments with a film strip around each hit](docs/screenshots/search.png)
+
+Find moments by describing them: "a cyclist at night", "stopped at a red
+light", "police car".
+
+1. **Set up once:** **Install event search** on the page, or `bdc search-setup`.
+   It installs PyTorch (the CUDA build on NVIDIA cards) and transformers. The
+   models download on first use (search model ~1.5 GB, vision model ~4.5 GB).
+2. **Index once:** **Index card** (`bdc index <card>`) samples about one frame a
+   second from every drive clip, using only keyframes so it is much faster than
+   decoding everything, and stores an embedding, a small thumbnail, the GPS
+   speed and hard brakes per frame (about 25 MB per hour of footage) in
+   `~/dashcam/search-index`. Already-indexed clips are skipped.
+3. **Search:** type a description. Each hit shows the time, speed, nearby speech
+   and a film strip around it. Narrow it down with the *not like…* box (e.g.
+   "parked car"), maximum speed (2 km/h ≈ stopped), near a hard brake, locked
+   only, or one combined video. **Boost if said** ranks a moment higher when a
+   word of your description was also said nearby.
+4. **Re-check:** single frames are good at *what* is in view (a red truck,
+   rain, a tunnel) and weak at actions over time (someone cutting you off).
+   **Re-check top N with vision model** shows six frames around each of the top
+   hits to a local vision model (Qwen3-VL 2B by default) and re-ranks them by
+   its yes/no answer, keeping its one-line reason.
+5. **Add to Timeline** marks hits in the Trip Viewer and on the Map.
+
+```sh
+bdc search-setup
+bdc index /Volumes/Untitled
+bdc search "a cyclist at night"
+bdc search "stopped at a red light" --max-speed 2
+bdc search "car cutting in front of me" --recheck 15
+bdc search "police car" --combined ~/Videos/dashcam/trip_2026-12-04_1654_F.mp4
+```
+
+Hits on card clips are mapped into combined trip videos through their `.json`
+sidecar, so nothing needs re-indexing. Scores and prompt wording are first
+guesses; tune them on real footage.
+
+## Export reels and clips
+
+![The Export page: highlight moments, overlay options and a preview frame with speed, time and mini-map](docs/screenshots/export.png)
+
+Share a drive: the **Export** page (or `bdc export`) makes a highlight reel or
+exports any stretch of footage, with the speed, the camera's date and time, a
+mini-map and a label burned into the video.
+
+* **Highlight reel**: pick moments from `highlights.json` (see
+  [Highlights](#highlights)) or take the top N. Each gets a few seconds before
+  and after (default 6 and 6, at most 25 s), a label like "Hard braking:
+  0.45 g, 72 -> 40 km/h", and a short fade. Segments join without a second
+  encode.
+* **Single clip**: any start and length; it joins clips across file boundaries
+  but stops at a gap in recording. The page shows which clips it uses, GPS
+  coverage and top speed first.
+* **Preview frame** renders one frame with the overlay in a few seconds.
+* **Overlay**: speed (mph or km/h) and date/time bottom left, a north-up
+  mini-map of the route with a moving dot, scale bar and coordinates bottom
+  right, the label top left. Each part can be turned off. No map download is
+  needed: the map is drawn from GPS alone.
+* **Speed of export**: overlays mean re-encoding. The default is 1080p
+  (never upscaled; *source* keeps 4K) with libx264; `h264_nvenc` (NVIDIA),
+  `h264_videotoolbox` (Mac) and `h264_qsv` (Intel) are much faster.
+  **Stream copy** is instant but has no overlay, and cuts land on keyframes.
+* Output goes to `Exports` in the library (else `./exports`), each video with a
+  `.json` file listing its segments, source clips and in/out points, GPS
+  coverage and top speed. The card is never written to.
+
+```sh
+bdc export reel ~/Dashcam                                  # every moment in Highlights/highlights.json
 bdc export reel /Volumes/Untitled --highlights highlights/highlights.json --top 8
 bdc export reel ~/Dashcam --pick 1,4,5 --pre 4 --post 8 -o reel.mp4
 bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --before 10 --after 20
-bdc export clip ~/Dashcam --from 2026-12-04T16:54:00 --to 2026-12-04T16:58:00 --overlay speed,map
+bdc export clip ~/Dashcam --from 2026-12-04T16:54 --to 2026-12-04T16:58 --overlay speed,map --units kmh
 bdc export clip /Volumes/Untitled --at 2026-12-04T16:54:50 --copy -o ~/Desktop   # instant, no overlay
 bdc export clip ~/Dashcam --at 2026-12-04T16:54:50 --still preview.png         # one frame, to check the look
 ```
 
-* **Overlay** (`--overlay`, default all): speed (bottom left, `--units mph|kmh`,
-  default mph), camera date and time under it, a north-up mini-map of the
-  segment's route with the part already driven, a dot that glides between GPS
-  fixes, a scale bar and coordinates (bottom right), and for reels a label such
-  as "Hard braking: 0.45 g, 72 -> 40 km/h" (top left). Drawn by FFmpeg's libass
-  (`ass` filter) as vector shapes, so no map tiles are needed. FFmpeg builds
-  without libass (Homebrew's, for one) get the same overlay drawn with Pillow
-  instead (`--renderer auto|libass|pillow`, default auto).
-  Single-second GPS dropouts are smoothed; a missing fix shows `--`.
-* **Speed of export**: overlays mean a re-encode. The default is 1080p
-  (`--height`, never upscales; `source` keeps 4K) with libx264. `--encoder
-  h264_nvenc` (NVIDIA), `h264_videotoolbox` (Mac) or `h264_qsv` (Intel) are much
-  faster. `--copy` skips encoding entirely: no overlay, cuts on keyframes.
-* **Reels**: each moment gets `--pre`/`--post` seconds (default 6/6, at most
-  `--max-length` 25 s), crosses clip boundaries but never a recording gap, and
-  fades in and out (`--no-fade` for hard cuts). Segments are encoded with the
-  same settings and joined without re-encoding.
-* **Output**: `<library>/Exports` for a library, else `./exports`, or `-o` (a
-  folder or an `.mp4`). Each video gets a `.json` sidecar with every segment's
-  place in the video, its source clips and in/out points, GPS coverage and top
-  speed. The card is never written to.
-* GPS comes from the footage library when the clips are imported, otherwise
-  straight from each clip (cached).
+The overlay is drawn by FFmpeg's libass when it has it, and with Pillow
+otherwise (Homebrew's FFmpeg has no libass): `--renderer auto|libass|pillow`.
 
-## Event search (natural language)
+## Incident report
 
-```sh
-bdc search-setup                                   # once: PyTorch (CUDA build on NVIDIA), transformers
-bdc index /Volumes/Untitled                        # ~1 frame/s of every drive clip -> ~/dashcam/search-index
-bdc search "a cyclist at night"
-bdc search "stopped at a red light" --max-speed 2
-bdc search "car cutting in front of me" --recheck 15     # a vision model re-checks the top 15
-bdc search "police car" --combined ~/Videos/dashcam/trip_2026-12-04_1654_F.mp4
-```
+![The first two pages of an incident report: the facts and a still, then the route and speed around the moment](docs/screenshots/report.png)
 
-Or use the **Event Search** page in the app: type a description, get a gallery of
-matching moments with times, speed, nearby speech and a film strip around each
-hit, then **Add to Timeline** to mark them in the Trip Viewer. The Trip Viewer
-also has a "Find moments" box that searches just the open trip.
+For insurance or the police: one click gathers everything about a moment. In
+the **Trip Viewer**, move to the moment and press **Incident report**. It
+writes a folder `Reports/Incident_<date>_<time>/` (in the library, else
+`~/dashcam/reports`) holding:
 
-How it works:
-
-* **Index once.** `bdc index` decodes only keyframes (about one a second on this
-  camera, so much faster than a full decode) and embeds each frame with
-  SigLIP 2 (`google/siglip2-base-patch16-384` by default) on CUDA, Apple GPU
-  (MPS) or CPU. Per clip it stores the embeddings, a small JPEG thumbnail per
-  frame, GPS speed and hard-brake times, about 25 MB per hour of footage.
-  Already-indexed clips are skipped. Combined trip videos can be indexed too.
-* **Search instantly.** The description is embedded and compared with every
-  frame. Neighbouring matching frames merge into one moment. Filters: speed,
-  near a hard brake, locked only, time range, near speech matching a regex, one
-  combined video. Words that were also said nearby (from `bdc transcribe`) give
-  a small boost.
-* **Re-check with a vision model.** Single-frame models are good at what is in
-  view (a red truck, rain, a tunnel) and weak at actions over time (someone
-  cutting you off). `--recheck N` shows six frames around each of the top N to
-  a local vision-language model (Qwen3-VL 2B by default; 4B/8B and SmolVLM2 also
-  work) and re-ranks by its yes/no confidence, keeping its one-line answer.
-* **Combined videos.** Hits on card clips are mapped into a combined trip video
-  through its `.json` sidecar, so nothing is re-indexed.
-
-Disk: PyTorch 1-4 GB, search model ~1.5 GB, vision model ~4.5 GB (2B), the last
-two downloaded on first use into `~/.cache/huggingface`. Scores and prompt
-templates are first guesses; tune them on real footage.
-
-## Incident report (for insurance)
-
-In the **Trip Viewer**, move to the moment and click **Incident report**. Or:
+* **a PDF** with the local and UTC time, GPS position with map links, speed and
+  heading, top speed, hard braking worked out from GPS speed, a hero still, a
+  route map and a speed-over-time graph, six stills from 10 s before to 5 s
+  after, what was said (from transcripts), the original clip names, sizes and
+  SHA-256 hashes, and every GPS reading in the window;
+* **the video**, 30 s before to 30 s after, cut from the original clips without
+  re-encoding (across clip boundaries);
+* full-size stills, `map.png`, `gps.csv`, and `SHA256SUMS.txt` covering the
+  originals and every file in the folder, so anyone can check nothing was
+  altered.
 
 ```sh
 bdc report 2026_1204_125413_034200F --at 42        # clip ID from the library, seconds into it
 bdc report /Volumes/Untitled/DCIM/Movie/RO/2026_1204_125613_034202F.MP4 --at 12
-bdc report --time 2026-12-04T12:55:30 --title "Rear-ended on Main St"
+bdc report --time 2026-12-04T12:55:30 --title "Rear-ended on Main St" --zip
 ```
 
-It writes `Reports/Incident_<date>_<time>/` (in the library, else
-`~/dashcam/reports`) holding:
-
-* **the PDF**: local (camera clock) and UTC time, GPS position with map links,
-  speed and heading, top speed, hard braking worked out from GPS speed, a hero
-  still; a route map (OpenStreetMap tiles from the Map page's cache, a few
-  fetched if missing, or a coordinate grid offline) and a speed-over-time graph;
-  six stills from -10 s to +5 s; what was said (from `bdc transcribe`); the
-  original clip names, sizes and SHA-256 hashes (and the import-time BLAKE2b);
-  and every GPS reading in the window;
-* **the clip**: 30 s before to 30 s after, cut from the originals by stream
-  copy (no re-encoding), across clip boundaries;
-* full-size stills, `map.png`, `gps.csv`, and `SHA256SUMS.txt` covering the
-  originals and every file in the folder (`--zip` also packs it).
-
-`--before/--after`, `--stills -5,0,5`, `--paper a4`, `--offline`, `--no-clip`.
+Options: `--before/--after`, `--stills -5,0,5`, `--paper a4`, `--offline` (no
+map download), `--no-clip`.
 
 ## Driving stats
 
-```
-bdc stats                       # per day: distance, time, avg/top speed, hard brakes, locked clips
-bdc stats --by week --mph       # per week, in miles
-bdc stats --by trip --since 30d # every trip in the last 30 days
+![Stats: distance, time and hard brakes per day, with charts](docs/screenshots/stats.png)
+
+The **Stats** page totals your driving from the footage library: distance,
+driving and moving time, average and top speed, hard brakes and locked clips,
+per day, week, month or trip.
+
+* A bar chart of any of those per period; click a bar to list its trips.
+* Minutes spent at each speed, and moving time by hour of day.
+* Tables of periods, every trip and every hard brake; double-click a brake to
+  watch it in the Trip Viewer.
+* km or miles; the hard-brake threshold is adjustable.
+
+It reads the library only, so import first (`bdc library-index` reads GPS for
+clips imported without it). Only drive clips count, and one camera per trip,
+so front and rear aren't counted twice. GPS glitches are filtered before
+measuring (zero fixes, single-fix spikes, jumps over 250 km/h, speed blips,
+drift while parked), and gaps of up to 2 minutes (tunnels) are bridged.
+
+```sh
+bdc stats                         # per day
+bdc stats --by week --mph         # per week, in miles
+bdc stats --by trip --since 30d   # every trip in the last 30 days
 bdc stats --by month --chart brakes
-bdc stats --json                # totals, periods and trips (with each hard brake) as JSON
-bdc stats --csv > stats.csv
+bdc stats --json                  # or --csv > stats.csv
 ```
 
-Reads the footage library only (`bdc import` first; `bdc library-index` reads
-GPS for clips imported without it). Only drive clips count, one camera per trip
-(front preferred) so front and rear aren't counted twice. GPS glitches are
-filtered before measuring: (0, 0) fixes, single-fix spikes, jumps faster than
-250 km/h, speed blips (3-sample median), and drift while standing still. Gaps
-of up to 2 minutes (tunnels) are bridged with a straight line. Hard brakes are
-the same GPS-speed detector as highlights (default 0.35 g over 2 s from 20 km/h).
+## Importing footage
 
-## Layout
+![Import: cards plugged in, what's new on them, and every past import](docs/screenshots/import.png)
+
+The card loops: once it is full, the oldest clips are overwritten. The
+**Import** page copies new clips and photos into a **library** folder on your
+computer or an external drive, so you keep them.
+
+1. Pick the **Library** folder once (a big drive; never the card).
+2. Tick **Watch for the card** and **Import automatically when it's plugged
+   in**. The card is recognised by its `DCIM/Movie` folder of camera-named
+   files, on macOS, Windows and Linux. Or press **Import now**.
+3. Under **Then**, choose what happens to the new clips: **Combine trips**,
+   **Transcribe** and **Find highlights**.
+
+How it keeps your footage safe:
+
+* **Verified.** Each file is copied to a `.part` file, read back and compared
+  (BLAKE2b) with the bytes read from the card before it counts as imported.
+* **Deduplicated.** Files already in the library are skipped. A clip the camera
+  locked later (moved into `RO`) is moved to `RO` in the library too. A
+  different file with the same name is kept under `Conflicts/`, never
+  overwritten.
+* **Disk space.** Import stops before the library drive drops below *Keep free*
+  (default 5 GB). Combined videos take about as much space again as the clips.
+* **Never deletes from the card.** **Check: safe to wipe?**
+  (`bdc import-check`) re-reads the whole card and says "safe to wipe" only when
+  every clip and photo is in the library byte for byte. Then format the card in
+  the camera's menu.
+
+The library mirrors the card (`DCIM/…`) plus `Combined/`, `Transcripts/` and
+`Highlights/`, and keeps a database of every clip's GPS and results that the
+Map reads. **Browse library** shows everything you have imported on the other
+pages; every `bdc` command accepts the library folder like a card.
+
+```sh
+bdc cards                                     # which mounted volumes look like the dashcam card
+bdc import auto -l D:\Dashcam --then all      # copy new footage, then combine + transcribe + highlights
+bdc import /Volumes/Untitled -l ~/Dashcam -n  # preview what would be copied
+bdc import-check auto -l ~/Dashcam            # is every file on the card in the library?
+bdc import-watch -l ~/Dashcam --then all      # leave running: imports each time the card is inserted
+bdc library-index -l ~/Dashcam                # read GPS of library clips not indexed yet
+```
+
+The library can also be set with the `BDC_LIBRARY` environment variable.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| "ffmpeg missing" in the status bar | Re-run the installer, or install FFmpeg and make sure it is on your PATH. |
+| The card shows no clips | The path must be the card's root, the folder that contains `DCIM`. Press **Rescan** after re-inserting it. |
+| No video in the Trip Viewer | Playback needs Qt Multimedia: re-run the installer or `pip install -e '.[gui]'`. |
+| Transcription is slow | Use a smaller model (`base`, `small`), or with an NVIDIA card the GPU option and `--compute-type float16`. |
+| Event Search says it is not installed | **Install event search** on the page, or `bdc search-setup`. |
+| No street map behind the routes | The tiles need internet. Untick **Map tiles** to work offline. |
+| A job failed | Select it in the Jobs panel to read its log. The first line is the command; run it in a terminal for the same error. |
+| macOS won't open `install.command` | Right-click it → Open the first time (it is not signed). |
+| macOS says the app "can't be opened" | System Settings → Privacy & Security → **Open Anyway** (the app is not notarized). |
+| Install transcription / event search fails in the app | Run `bdc extras reset`, then press the Install button again. |
+
+## For developers
 
 ```
 betterdashcams/
   clips.py        shared card scanner (Clip, scan_card)
-  library.py      shared footage library: clip IDs, GPS, per-clip results (SQLite)
-  importer/       card detection + verified import (`bdc import`, `import-check`, `cards`)
+  library.py      footage library: imported clips, GPS and results in SQLite
   ffmpeg.py       ffprobe/ffmpeg helpers
   cli.py          `bdc` entry point; each feature registers its subcommands
   combine/        trips + lossless join (`bdc trips`, `bdc combine`)
   transcribe/     offline speech-to-text (`bdc transcribe`, `bdc transcribe-search`)
   highlights/     hard braking, loud moments, keywords -> short clips (`bdc highlights`)
+  importer/       verified card import (`bdc import`, `import-check`, `import-watch`, `cards`)
   search/         natural-language event search (`bdc index`, `bdc search`, `bdc search-setup`)
   mapview/        trip routes, pins, places and filters for the Map page
   export/         reels and clips with burned-in overlays (`bdc export reel|clip`)
+  viewer/         timeline model for the Trip Viewer
   report/         incident report PDF (`bdc report`): data, static map, layout
   stats/          driving stats per trip/day/week/month (`bdc stats`, Stats page)
+  synthetic.py    generated test cards (`bdc demo-card`)
   gui/            desktop app (`bdc gui`)
-    app.py        window: card bar, page list, jobs panel
+    app.py        window: card bar, page list, jobs panel, F1 help
     jobs.py       runs `bdc` subcommands in the background
+    help_topics.py  text of the in-app Help page, one topic per page
     pages/        one module per feature, listed in pages/__init__.py
+docs/screenshots/ README images, made by tools/screenshots.py
+packaging/        PyInstaller build of the Mac .app and Windows .exe
 ```
 
 ### Adding a feature to the app
 
-1. Give it a `bdc` subcommand. Print lines starting with `[i/n]` and the GUI
+1. Give it a `bdc` subcommand. Print lines starting with `[i/n]` and the app
    shows a progress bar and ETA for free.
 2. Add `betterdashcams/gui/pages/<feature>.py` with a `Page` subclass (see
    `pages/base.py`; `pages/combine.py` is a full example). Read the card from
    `self.ctx.scan`, start work with `self.ctx.jobs.submit(title, [args...])`.
 3. Add the class to `PAGES` in `pages/__init__.py`.
+4. Add a `Topic(..., page="<your page title>")` to `gui/help_topics.py` (a
+   test fails until you do) and a section to this README.
 
-## Building the app
+### Screenshots
+
+`python tools/screenshots.py` renders the app offscreen on a generated demo
+card and writes `docs/screenshots/*.png`. All footage in them is generated.
+The Event Search shot uses placeholder embeddings and hand-made results
+(PyTorch isn't needed to render it), and the Map has tiles off. On a headless Linux box it needs
+`libegl1 libgl1 libxkbcommon0 libfontconfig1`.
+
+### Building the app
 
 `packaging/` holds the PyInstaller build. `python packaging/build.py` downloads
 a static FFmpeg (`fetch_ffmpeg.py`), builds the app with both executables
@@ -372,18 +553,16 @@ hand from the Actions tab to publish a fresh nightly. Inside the app,
 `betterdashcams/runtime.py` puts the bundled FFmpeg on PATH, points GUI jobs at
 the bundled `bdc`, and adds the extras folder to `sys.path`.
 
-## Tests
+### Tests
 
 ```sh
-pip install -e '.[dev]' && pytest
+pip install -e '.[dev,gui]' && pytest
 ```
 
 Most feature tests run end to end on a generated card
 (`tests/test_synthetic_card.py`): real MP4 clips with embedded GPS (one hard
 brake), a locked clip, a horn, a muted mic, a parking clip and a photo, made by
 `betterdashcams/synthetic.py` in a few seconds. New features should add a test
-there. To try the app without the camera:
-
-```sh
-bdc demo-card ~/demo-card   # then open ~/demo-card in the app, or run any bdc command on it
-```
+there. CI runs the suite on Linux, macOS and Windows for every pull request.
+GUI tests run offscreen (`QT_QPA_PLATFORM=offscreen`) and are skipped when
+PySide6 is not installed.
