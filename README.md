@@ -39,7 +39,7 @@ pip install -e .
 bdc trips /Volumes/Untitled                  # list trips found on the card
 bdc combine /Volumes/Untitled -o ~/Movies/dashcam            # join every trip
 bdc combine /Volumes/Untitled -o out --date 2026-12-04       # one day
-bdc combine /Volumes/Untitled -o out --trip 57 --dry-run     # preview one trip
+bdc combine /Volumes/Untitled -o out --trip 2026-12-04_125413 --dry-run  # preview one trip (ID from `bdc trips`)
 ```
 
 ## Desktop app

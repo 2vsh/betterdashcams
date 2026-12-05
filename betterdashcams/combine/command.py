@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from ..clips import filter_clips, scan_card
@@ -29,8 +29,11 @@ def _add_common(p: argparse.ArgumentParser) -> None:
                    help="only this camera; repeat for several (default: all)")
     p.add_argument("--date", type=date.fromisoformat, metavar="YYYY-MM-DD",
                    help="only trips that start on this day")
-    p.add_argument("--trip", type=int, action="append", metavar="N",
-                   help="only trip number N as listed by `bdc trips`; repeat for several")
+    p.add_argument("--trip", action="append", metavar="ID|N",
+                   help="only this trip; repeat for several. ID is the trip's start as "
+                        "`bdc trips` lists it (e.g. 2026-12-04_125413) and stays valid when "
+                        "the card loops; N is its row number, which shifts as old clips "
+                        "are overwritten")
 
 
 def _select(args):
@@ -40,8 +43,30 @@ def _select(args):
     if args.date:
         trips = [t for t in trips if t.start.date() == args.date]
     if args.trip:
-        trips = [t for t in trips if t.index in set(args.trip)]
+        trips = [t for t in trips if any(_trip_matches(t, sel) for sel in args.trip)]
     return trips
+
+
+def _parse_trip_id(text: str) -> datetime | None:
+    for fmt in ("%Y-%m-%d_%H%M%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def _trip_matches(trip, sel: str) -> bool:
+    """``sel`` is a row number or a trip ID (start time). A time also matches
+    the trip that contains that moment. A trip the camera has overwritten
+    matches nothing, rather than whichever trip now has its row number."""
+    sel = str(sel).strip()
+    if sel.isdigit():
+        return trip.index == int(sel)
+    when = _parse_trip_id(sel)
+    if when is None:
+        raise SystemExit(f"bdc: --trip {sel!r}: use a trip ID like 2026-12-04_125413 or a number")
+    return trip.label == sel or trip.start <= when <= trip.end
 
 
 def cmd_trips(args) -> int:
@@ -52,10 +77,10 @@ def cmd_trips(args) -> int:
     if not trips:
         print("No clips found.")
         return 1
-    print(f"{'#':>4}  {'start':19}  {'length':>8}  {'clips':>5}  {'locked':>6}  cams  kind")
+    print(f"{'#':>4}  {'id':17}  {'length':>8}  {'clips':>5}  {'locked':>6}  cams  kind")
     for t in trips:
         length = (t.end - t.start).total_seconds()
-        print(f"{t.index:>4}  {t.start:%Y-%m-%d %H:%M:%S}  {_fmt_dur(length):>8}  "
+        print(f"{t.index:>4}  {t.label:17}  {_fmt_dur(length):>8}  "
               f"{len(t.clips):>5}  {t.locked_count:>6}  {''.join(t.cameras):4}  {t.kind}")
     print(f"\n{len(trips)} trips. Lengths assume full 60 s clips; `bdc combine` measures the real ones.")
     return 0

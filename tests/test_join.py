@@ -133,3 +133,22 @@ def test_combine_skips_faststart_unless_asked(tmp_path):
     assert main(["combine", str(card), "-o", str(out), "--overwrite", "--faststart"]) == 0
     kinds = first_box(out / "trip_2026-12-04_100000_F.mp4")
     assert kinds.index(b"moov") < kinds.index(b"mdat")
+
+
+def test_trip_id_survives_the_card_looping(tmp_path, capsys):
+    card = tmp_path / "card"
+    movie = card / "DCIM" / "Movie"
+    for name in ("2026_1204_090000_000001F.MP4",                       # trip 1
+                 "2026_1204_100000_000002F.MP4", "2026_1204_100002_000003F.MP4"):  # trip 2
+        make_clip(movie / name)
+    args = ["combine", str(card), "-o", str(tmp_path / "out"), "--gap", "5", "--dry-run"]
+    assert main(args + ["--trip", "2026-12-04_100000"]) == 0
+    assert "Trip 2 2026-12-04 10:00" in capsys.readouterr().out
+
+    # The camera overwrites trip 1: the row numbers shift, the ID does not.
+    (movie / "2026_1204_090000_000001F.MP4").unlink()
+    assert main(args + ["--trip", "2026-12-04_100000"]) == 0
+    assert "Trip 1 2026-12-04 10:00" in capsys.readouterr().out
+    assert main(args + ["--trip", "2026-12-04_090000"]) == 1  # gone, not some other trip
+    # Any moment inside a trip finds it too.
+    assert main(args + ["--trip", "2026-12-04T10:00:03"]) == 0
