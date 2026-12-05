@@ -231,3 +231,20 @@ def test_copy_selected_rows(app):
     assert table_text(t) == "12:00:01\ta\thello there\n"
     t.actions()[0].trigger()  # the Cmd/Ctrl+C action
     assert QGuiApplication.clipboard().text() == "12:00:01\ta\thello there\n"
+
+
+def test_viewer_incident_report_args(app, tmp_path):
+    pytest.importorskip("PySide6.QtMultimedia")
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.viewer import ViewerPage
+    from betterdashcams.viewer.timeline import from_clips
+    from betterdashcams.clips import scan_card
+    card = make_card(tmp_path / "card")
+    win = MainWindow()
+    page = next(p for p in win.pages if isinstance(p, ViewerPage))
+    assert page.report_args() is None  # no trip yet
+    page.set_timeline(from_clips(scan_card(card)[:2]))
+    seg = page.tl.segments[1]
+    args = page.report_args(seg.offset + 12.5)
+    assert args[:4] == ["report", str(seg.source), "--at", "12.50"]
+    win.close()
