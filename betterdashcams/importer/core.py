@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from ..cameras.profiles import SIDECAR_EXTS, sidecars
 from ..clips import Clip, find_dcim, parse_name, scan_card
 from ..library import CONFLICTS, Library, clip_id
 
@@ -100,6 +101,25 @@ def card_rel(clip: Clip, card_root: Path) -> str:
     dcim = find_dcim(card_root)
     rel = clip.path.relative_to(dcim)
     return "/".join(("DCIM", *rel.parts))
+
+
+def copy_sidecars(src_clip: Path, dst_clip: Path) -> int:
+    """Copy (verified) the GPS / sensor files some cameras write next to a
+    clip (BlackVue .gps/.3gf, .nmea, .gpx) so the library copy keeps its GPS.
+    Returns how many were copied."""
+    n = 0
+    for sc in sidecars(src_clip):
+        dst = dst_clip.with_name(dst_clip.stem + sc.suffix)
+        if dst.exists() and dst.stat().st_size == sc.stat().st_size:
+            continue
+        copy_verified(sc, dst)
+        n += 1
+    return n
+
+
+def _move_sidecars(src_clip: Path, dst_clip: Path) -> None:
+    for sc in sidecars(src_clip):
+        os.replace(sc, dst_clip.with_name(dst_clip.stem + sc.suffix))
 
 
 # ------------------------------------------------------------------ planning
@@ -223,6 +243,11 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
 
     work = plan.by(NEW, CONFLICT, MOVE, ADOPT)
     res.skipped = len(plan.by(HAVE))
+    for it in plan.by(HAVE):  # clips imported before their GPS files were copied
+        try:
+            copy_sidecars(it.clip.path, lib.path(it.rel))
+        except (OSError, ValueError) as e:
+            res.errors.append(f"{it.clip.path.name} GPS file: {e}")
     n = len(work)
     total_bytes = plan.copy_bytes
     done_bytes = 0
@@ -243,8 +268,10 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 if src.exists():
                     os.replace(src, dst)
+                    _move_sidecars(src, dst)
                 else:
                     copy_verified(it.clip.path, dst)
+                copy_sidecars(it.clip.path, dst)
                 lib.record(it.clip, it.rel, it.size, card_hash, card_id)
                 res.moved += 1
                 log(f"{prefix} locked by camera, moved in library: {e.rel} -> {it.rel}")
@@ -276,6 +303,7 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
                 raise ImportError_("library drive is full (reserve reached)")
             t1 = time.monotonic()
             digest = copy_verified(it.clip.path, lib.path(it.rel))
+            copy_sidecars(it.clip.path, lib.path(it.rel))
             cid = lib.record(it.clip, it.rel, it.size, digest, card_id)
             done_bytes += it.size
             res.copied += 1
@@ -341,7 +369,7 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
         dirnames[:] = [d for d in dirnames if not d.startswith(".")]
         for fn in filenames:
             p = Path(dirpath) / fn
-            if fn.startswith(".") or p in known:
+            if fn.startswith(".") or p in known or p.suffix.lower() in SIDECAR_EXTS:
                 continue
             # scan_card drops a clip's second copy (Movie + RO); that's still a camera file.
             if parse_name(p, dcim) is None:
@@ -374,6 +402,13 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
         if deep and hash_file(library.path(e.rel)) != e.hash:
             res.mismatched.append(name)
             log(f"[{i}/{n}] LIBRARY COPY DAMAGED {e.rel}")
+            continue
+        lib_copy = library.path(e.rel)
+        lost = [sc.name for sc in sidecars(c.path)
+                if not lib_copy.with_name(lib_copy.stem + sc.suffix).exists()]
+        if lost:
+            res.missing += lost
+            log(f"[{i}/{n}] MISSING GPS file(s) {', '.join(lost)} (run import again)")
             continue
         res.verified += 1
         log(f"[{i}/{n}] ok {name}")

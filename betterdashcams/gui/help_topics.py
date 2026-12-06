@@ -61,6 +61,14 @@ button) and `DCIM/Movie/Parking` (parking mode). Names like
 `2026_1204_165445_034264F.MP4` hold the start time and the camera
 (`F` front, `R` rear, `I` interior).
 
+Other cameras work too: BlackVue (`BlackVue/Record`), Tesla (`TeslaCam`),
+Garmin, Nextbase, 70mai, Thinkware, Insta360, GoPro, and any camera that puts
+the date and time in its file names. Locked/event and parking clips are read
+from each brand's folders and names. A card with names the app doesn't know
+still works: clips are timed by their file dates (no GPS unless ExifTool is
+installed). Tesla uses more cameras: `LR`/`RR` left/right repeater, `LP`/`RP`
+pillars.
+
 If the page is empty, check the path at the top points at the card's root
 (the folder that contains `DCIM`), then press **Rescan**.
 """, page="Card"),
@@ -284,8 +292,8 @@ external drive, so you keep them.
 
 1. Pick the **Library** folder once (a big drive; never the card).
 2. Tick **Watch for the card** and **Import automatically when it's plugged
-   in**. The card is recognised by its `DCIM/Movie` folder on macOS, Windows
-   and Linux. Or press **Import now**.
+   in**. The card is recognised by its dashcam files (`DCIM/Movie`,
+   `BlackVue/Record`, `TeslaCam` and other brands) on macOS, Windows and Linux. Or press **Import now**.
 3. **Then** runs the next steps on the new clips: **Combine trips**,
    **Transcribe** (with the model you pick) and **Find highlights**.
 
