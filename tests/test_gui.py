@@ -323,6 +323,8 @@ def _widest(win):
     return out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Qt's offscreen platform on Windows "
+                    "has no real fonts: text measures about twice as wide as on screen")
 def test_window_fits_a_laptop_screen(app):
     # Every page must fit a 1280 px wide screen (the Trip Viewer once forced ~1600 px).
     from betterdashcams.gui.app import MainWindow
