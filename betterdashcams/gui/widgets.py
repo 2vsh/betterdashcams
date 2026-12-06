@@ -71,6 +71,26 @@ class PathPicker(QWidget):
         self.changed.emit(self.path())
 
 
+class _Value(QLabel):
+    """A StatGrid value: as wide as its text when there is room, but a long one
+    (a card or library path) is clipped rather than setting the window's
+    minimum width. The full text is in the tooltip."""
+
+    MIN_CHARS = 18
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        cap = self.fontMetrics().averageCharWidth() * self.MIN_CHARS
+        if not self.wordWrap() and hint.width() > cap:
+            hint.setWidth(cap)
+        return hint
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        plain = self.fontMetrics().horizontalAdvance(text)
+        self.setToolTip(text if plain > self.fontMetrics().averageCharWidth() * 40 else "")
+
+
 class StatGrid(QFrame):
     """A compact grid of label: value pairs."""
 
@@ -102,7 +122,8 @@ class StatGrid(QFrame):
             r, c = divmod(i, self.columns)
             key = QLabel(f"{k}:" if k else "")
             key.setStyleSheet("color: palette(placeholder-text);")
-            val = QLabel(f"<b>{v}</b>")
+            val = _Value()
+            val.setText(f"<b>{v}</b>")
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
             val.setWordWrap(self.wrap)
             self._values.append(val)

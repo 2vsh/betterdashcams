@@ -311,9 +311,12 @@ def test_import_page_auto_imports_and_checks(app, tmp_path, monkeypatch):
 def test_window_fits_a_laptop_screen(app):
     # Every page must fit a 1280 px wide screen (the Trip Viewer once forced ~1600 px).
     from betterdashcams.gui.app import MainWindow
+    QSettings().clear()
+    QSettings().setValue("card", "C:/Users/someone/AppData/Local/Temp/a/rather/long/path/to/"
+                                 "the/dashcam/card/that/must/not/widen/the/window")
     win = MainWindow()
     win.show()
-    app.processEvents()
+    assert wait(app, lambda: not win.ctx.scanning)
     assert win.minimumSizeHint().width() <= 1280, {
         p.title: p.minimumSizeHint().width() for p in win.pages}
     win.close()
@@ -324,6 +327,7 @@ def test_job_end_is_reported_and_layout_remembered(app):
 
     from betterdashcams.gui.app import MainWindow
     from betterdashcams.gui.jobs import FAILED
+    QSettings().clear()  # no card, so no scan message replaces the job's
     win = MainWindow()
     win.show()
     win.ctx.jobs.program = [sys.executable, "-c", "print('boom'); raise SystemExit(3)"]
