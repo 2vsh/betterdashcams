@@ -38,7 +38,7 @@ except ImportError as e:  # pragma: no cover - depends on the install
     MULTIMEDIA_ERROR = str(e)
 
 from ..route_map import RouteMap
-from ..timeline_bar import LANE_COLORS, TimelineBar
+from ..timeline_bar import LANE_COLORS, TimelineBar, lane_color
 
 PREROLL = 3.0  # jumping to an event starts this many seconds before it (a guess)
 RATES = ["0.25", "0.5", "1", "1.5", "2", "4", "8"]
@@ -265,7 +265,7 @@ class ViewerPage(Page):
         frow.addWidget(QLabel("Show"))
         for lane in LANES:
             cb = QCheckBox(LANE_LABELS[lane])
-            cb.setStyleSheet(f"QCheckBox {{ color: {LANE_COLORS[lane]}; }}")
+            cb.setStyleSheet(f"QCheckBox {{ color: {lane_color(lane)}; }}")
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._lanes_changed)
             self.lane_boxes[lane] = cb

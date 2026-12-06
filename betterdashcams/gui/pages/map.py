@@ -22,7 +22,7 @@ from ..context import CardScan
 from ..map_canvas import SPEED_STOPS, MapCanvas, Pick
 from ..tasks import run_bg
 from ..tiles import TileCache
-from ..timeline_bar import LANE_COLORS
+from ..timeline_bar import LANE_COLORS, lane_color
 from ..widgets import DataTable, PathPicker, StatGrid, human_size
 from .base import Page
 
@@ -114,7 +114,7 @@ class MapPage(Page):
         self.lane_boxes: dict[str, QCheckBox] = {}
         for lane in MAP_LANES:
             cb = QCheckBox(LANE_LABELS[lane])
-            cb.setStyleSheet(f"QCheckBox {{ color: {LANE_COLORS[lane]}; }}")
+            cb.setStyleSheet(f"QCheckBox {{ color: {lane_color(lane)}; }}")
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._refilter)
             self.lane_boxes[lane] = cb
@@ -653,7 +653,7 @@ class MapPage(Page):
         else:
             bits.append("each trip its own colour; selected trip "
                         "<span style='color:#1c7ed6'>■</span>")
-        bits.append(" ".join(f"<span style='color:{LANE_COLORS[l]}'>{'◆' if l == 'moment' else '■' if l == 'locked' else '●'}"
+        bits.append(" ".join(f"<span style='color:{lane_color(l)}'>{'◆' if l == 'moment' else '■' if l == 'locked' else '●'}"
                              f"</span>&nbsp;{LANE_LABELS[l]}"
                              for l, cb in self.lane_boxes.items() if cb.isChecked()))
         bits.append("<span style='color:gray'>drag pan · wheel zoom · Shift+drag area · "
