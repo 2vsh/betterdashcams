@@ -55,6 +55,7 @@ class EncodeOptions:
     preset: str = "veryfast"
     copy: bool = False             # stream copy (only without overlay / resize)
     renderer: str = "auto"         # overlay: auto / libass / pillow
+    view: str = "front"            # 360 clips: flat view to export (cameras.spherical.VIEWS)
 
     def video_args(self, height: int) -> list[str]:
         if self.encoder == "h264_nvenc":
@@ -147,8 +148,14 @@ def build_command(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: Enc
     holds ``ass_name``; a relative name avoids filter-path escaping, which is
     painful with Windows drive letters). ``frames``: Pillow-drawn overlay PNGs
     (a pattern at ``overlay_image.FPS``, or one still image) instead of ASS."""
+    from ..cameras import spherical
     first = _probe(seg.pieces[0][0].path).streams
-    w, h = output_size(first.width or 1920, first.height or 1080, enc.height)
+    layouts = [spherical.layout(c.path) for c, _, _ in seg.pieces]
+    if any(layouts):
+        # 360 footage: reframe to a flat 16:9 view at the asked height.
+        w, h = output_size(spherical.OUT_W, spherical.OUT_H, enc.height or spherical.OUT_H)
+    else:
+        w, h = output_size(first.width or 1920, first.height or 1080, enc.height)
     audio = still_at is None and all(_probe(c.path).streams.audio_codec for c, _, _ in seg.pieces)
     cmd = [ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-y"]
     for clip, a, b in seg.pieces:
@@ -168,12 +175,19 @@ def build_command(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: Enc
         # Some piece has no audio: a silent track, so every reel segment has one.
         cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
     chain = []
+    vin = []
+    for i, lay in enumerate(layouts):
+        if lay is not None:
+            chain.append(spherical.filter_graph(lay, enc.view, i, f"r{i}", w, h))
+            vin.append(f"[r{i}]")
+        else:
+            vin.append(f"[{i}:v:0]")
     if n > 1:
-        ins = "".join(f"[{i}:v:0]" + (f"[{i}:a:0]" if audio else "") for i in range(n))
+        ins = "".join(vin[i] + (f"[{i}:a:0]" if audio else "") for i in range(n))
         chain.append(f"{ins}concat=n={n}:v=1:a={1 if audio else 0}[cv]" + ("[ca]" if audio else ""))
         v, a = "[cv]", "[ca]" if audio else None
     else:
-        v, a = "[0:v:0]", "[0:a:0]" if audio else None
+        v, a = vin[0], "[0:a:0]" if audio else None
     vf = [f"scale={w}:{h}:flags=bicubic", "setsar=1"]
     if ass_name:
         vf.append(f"ass={ass_name}")

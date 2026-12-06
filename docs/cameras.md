@@ -42,19 +42,37 @@ we can't parse ourselves are run through `exiftool -ee -n -j -G3`, which
 knows dozens of dashcam formats (Garmin, Thinkware, Nextbase, 70mai, Kenwood,
 Azdome, DDPAI ...). `BDC_EXIFTOOL=0` turns it off. It is not bundled.
 
+## 360 footage (Insta360)
+
+`cameras/spherical.py` turns 360 video into an ordinary 16:9 picture looking
+front, rear, left or right with FFmpeg's `v360` filter:
+
+* **Trip Viewer**: a "360 view" picker appears for 360 trips. Qt can't reframe
+  while playing, so each clip gets a 720p flat copy per view, made once and
+  kept in the cache folder (`.../betterdashcams/flat360`). Timings are
+  unchanged, so GPS, events and transcripts line up.
+* **Event Search**: every 360 clip is indexed in all four views (`<stem>@front`,
+  `@rear` ...), so "a car passing on my left" can be found. Results say which
+  view matched (`Moment.view`) and the vision re-check looks at that view.
+* **Export**: `bdc export ... --view rear` (GUI: "360 view"), 16:9 output at the
+  chosen height. `--copy` keeps the raw 360 picture.
+* **Combine**: joining `.insv` clips keeps both lens streams and tags the output
+  (`comment=bdc:360`) so the joined trip is still treated as 360.
+
+Layouts handled: one 2:1 dual-fisheye stream, two square per-lens streams
+(hstacked first), a single fisheye, or equirectangular exports (spherical
+metadata). Assumptions not yet checked on a real Insta360 file: the first
+lens / left half is the front (`FRONT_IS_FIRST_LENS`), lenses see 200 degrees
+(`LENS_FOV`). If a real clip looks backwards or zoomed, those two constants
+are the fix.
+
 ## Not done yet / follow-ups
 
+* Incident report stills and Map/Stats thumbnails of 360 clips still show the
+  raw picture.
 * Not checked against real files from any brand except Viofo. Names marked
   "community reports" are the least certain; a file list from a real card
   of each brand would confirm them.
-* 360 footage (Insta360 `.insv`) is recognised and its GPS read, but the
-  Trip Viewer, Event Search frames and Export show the raw dual-fisheye
-  picture. Next step: reframe with FFmpeg's `v360` filter
-  (`v360=dfisheye:flat:yaw=0:h_fov=110:v_fov=70` for forward, `yaw=180`
-  rear, `±90` sides), offered as a "view" choice in the viewer and export,
-  and used for search frames so the AI sees a normal picture. Newer
-  Insta360 models keep both lenses as two video streams in one `.insv`; that
-  needs the second stream picked out.
 * Tesla: the six cameras are listed separately; a multi-camera grid view
   would suit them. `event.json` (saved/sentry reason and location) is not
   read yet.

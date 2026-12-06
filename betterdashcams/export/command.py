@@ -44,6 +44,8 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "builds without libass, e.g. Homebrew's); default auto")
     p.add_argument("--copy", action="store_true",
                    help="stream copy: fast and lossless, no overlay or resize, keyframe cuts")
+    p.add_argument("--view", choices=["front", "rear", "left", "right"], default="front",
+                   help="360 clips (Insta360): which flat view to export (default: front)")
     p.add_argument("--camera", type=str.upper, metavar="F|R|I|...",
                    help="camera (default: the moment's, else F)")
     p.add_argument("--still", type=Path, metavar="PNG",
@@ -187,7 +189,7 @@ def _export(args, segments: list[Segment], dest: Path, kind: str, fade: bool) ->
         print(f"error: {e}", file=sys.stderr)
         return 2
     enc = EncodeOptions(height=HEIGHTS[args.height], encoder=args.encoder, crf=args.crf,
-                        copy=args.copy, renderer=args.renderer)
+                        copy=args.copy, renderer=args.renderer, view=args.view)
     if args.copy:
         overlay = OverlayOptions(False, False, False, False, units)
         enc.height = None

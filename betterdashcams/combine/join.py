@@ -14,6 +14,7 @@ from typing import Callable
 
 from ..clips import Clip
 from ..ffmpeg import FFmpegError, probe, require
+from ..cameras.spherical import SPHERICAL_TAG
 from ..highlights import gps  # pure Python, reads only the moov box and GPS blocks
 from .trips import Trip
 
@@ -166,7 +167,10 @@ def join_trip(
         cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
             "-f", "concat", "-safe", "0", "-i", list_path,
-            "-map", "0:v:0", "-map", "0:a:0?",
+            # 360 .insv files can hold one video stream per lens: keep both.
+            *(["-map", "0:v"] if all(c.path.suffix.lower() == ".insv" for c in run)
+              else ["-map", "0:v:0"]),
+            "-map", "0:a:0?",
             "-c", "copy",
             # +faststart moves the index to the front for web streaming, which
             # means writing the whole (multi-GB) file a second time. Local
@@ -175,6 +179,9 @@ def join_trip(
             # Players show this (converted to local time) as the recording date.
             "-metadata", f"creation_time={creation_time_tag(run[0].start, utc_offset)}",
             "-metadata", f"title=Trip {trip.label} ({run[0].camera_name})",
+            # Marks the output as 360 so the viewer/search/export reframe it.
+            *(["-metadata", f"comment={SPHERICAL_TAG}"]
+              if all(c.path.suffix.lower() == ".insv" for c in run) else []),
             str(tmp_out),
         ]
         try:

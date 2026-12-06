@@ -86,10 +86,15 @@ class ExportPage(Page):
         self.crf = QSpinBox(minimum=12, maximum=40)
         self.crf.setValue(int(s.value("export/crf", 21)))
         self.crf.setToolTip("Quality: lower = better and bigger (libx264/nvenc/qsv)")
+        self.view = QComboBox()
+        self.view.addItems(["front", "rear", "left", "right"])
+        self.view.setCurrentText(str(s.value("export/view", "front")))
+        self.view.setToolTip("360 clips (Insta360): which flat view to export. "
+                             "Ordinary clips ignore it.")
         self.copy = QCheckBox("Stream copy")
         self.copy.setToolTip("No overlay, no resize, cuts on keyframes. Seconds instead of minutes.")
         self.copy.toggled.connect(self._save_opts)
-        for w in (self.units, self.height_box, self.encoder):
+        for w in (self.units, self.height_box, self.encoder, self.view):
             w.currentTextChanged.connect(self._save_opts)
         for label, w in (("Units", self.units), ("Height", self.height_box),
                          ("Encoder", self.encoder), ("CRF", self.crf)):
@@ -106,6 +111,11 @@ class ExportPage(Page):
         src_row.addWidget(self.source_label, 1)
         form.addRow("Footage", src_row)
         form.addRow("Overlay", opts)
+        vrow = QHBoxLayout()
+        vrow.addWidget(self.view)
+        vrow.addWidget(QLabel("for 360 footage (Insta360): which way the flat video looks"))
+        vrow.addStretch(1)
+        form.addRow("360 view", vrow)
         form.addRow("Output", self.output)
         self.layout_.addLayout(form)
         self.source.currentTextChanged.connect(self._source_changed)
@@ -251,6 +261,7 @@ class ExportPage(Page):
         s.setValue("export/units", self.units.currentText())
         s.setValue("export/height", self.height_box.currentText())
         s.setValue("export/encoder", self.encoder.currentText())
+        s.setValue("export/view", self.view.currentText())
         s.setValue("export/crf", self.crf.value())
         for w in (self.height_box, self.encoder, self.crf, self.units):
             w.setEnabled(not self.copy.isChecked())
@@ -384,7 +395,8 @@ class ExportPage(Page):
             parts = [k for k, cb in self.parts.items() if cb.isChecked()]
             args += ["--overlay", ",".join(parts) or "none", "--units", self.units.currentText(),
                      "--height", self.height_box.currentText(), "--encoder",
-                     self.encoder.currentText(), "--crf", str(self.crf.value())]
+                     self.encoder.currentText(), "--crf", str(self.crf.value()),
+                     "--view", self.view.currentText()]
         return args
 
     def _hl_file(self) -> str | None:
