@@ -125,7 +125,11 @@ Every command has `-h` with all its options.
   indexing) runs there as a background `bdc …` process, so the window never
   freezes. Jobs queue up, can be cancelled, and show progress, elapsed time, an
   ETA and their full log, starting with the exact command so you can rerun it
-  in a terminal.
+  in a terminal. When a job ends the status bar says so (with the error if it
+  failed). `Ctrl+J`, or **Jobs** at the bottom right, hides the panel; that
+  button keeps showing the running job's progress.
+* The window remembers its size, the Jobs panel and where you dragged the
+  dividers on each page.
 * **Help:** press `F1`, or the **?** next to a page's title, for help on that
   page. The **Help** page has every topic and a search box. Most buttons and
   tables explain themselves when you hover over them.

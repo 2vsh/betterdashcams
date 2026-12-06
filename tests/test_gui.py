@@ -306,3 +306,69 @@ def test_import_page_auto_imports_and_checks(app, tmp_path, monkeypatch):
         win.ctx.jobs.cancel(j)
     assert wait(app, lambda: not win.ctx.jobs.running())
     win.close()
+
+
+def _widest(win):
+    """Which widgets make each too-wide page wide (for the failure message)."""
+    out = {"window": win.minimumSizeHint().width()}
+    for p in win.pages:
+        w = p.minimumSizeHint().width()
+        if w > 1000:
+            leaves = sorted(((c.minimumSizeHint().width(), type(c).__name__,
+                              (c.text() if hasattr(c, "text") and callable(c.text) else "")[:30])
+                             for c in p.findChildren(QtWidgets.QWidget)
+                             if c.minimumSizeHint().width() > 150 and not c.children()),
+                            reverse=True)[:6]
+            out[p.title] = (w, leaves)
+    return out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Qt's offscreen platform on Windows "
+                    "has no real fonts: text measures about twice as wide as on screen")
+def test_window_fits_a_laptop_screen(app):
+    # Every page must fit a 1280 px wide screen (the Trip Viewer once forced ~1600 px).
+    from betterdashcams.gui.app import MainWindow
+    QSettings().clear()
+    QSettings().setValue("card", "C:/Users/someone/AppData/Local/Temp/a/rather/long/path/to/"
+                                 "the/dashcam/card/that/must/not/widen/the/window")
+    win = MainWindow()
+    win.show()
+    assert wait(app, lambda: not win.ctx.scanning)
+    assert win.minimumSizeHint().width() <= 1280, _widest(win)
+    win.close()
+
+
+def test_job_end_is_reported_and_layout_remembered(app):
+    from PySide6.QtWidgets import QSplitter
+
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.jobs import FAILED
+    QSettings().clear()  # no card, so no scan message replaces the job's
+    win = MainWindow()
+    win.show()
+    win.ctx.jobs.program = [sys.executable, "-c", "print('boom'); raise SystemExit(3)"]
+    job = win.ctx.jobs.submit("Broken thing", [])
+    assert wait(app, lambda: job.finished is not None)
+    msg = win.statusBar().currentMessage()
+    assert job.state == FAILED and "Broken thing" in msg and "failed" in msg and "boom" in msg
+    assert "1 failed" in win.jobs_btn.text()
+    assert win.jobs_panel.selected() is job  # its log is on screen
+
+    # Ctrl+J hides the Jobs panel; the choice and splitter positions survive a restart.
+    win.jobs_dock.toggleViewAction().trigger()
+    assert not win.jobs_dock.isVisible()
+    viewer = next(p for p in win.pages if p.title == "Trip Viewer")
+    split = viewer.findChildren(QSplitter)[0]
+    split.setSizes([900, 300])
+    sizes = split.sizes()
+    win.close()
+
+    again = MainWindow()
+    again.show()
+    app.processEvents()
+    assert not again.jobs_dock.isVisible()
+    viewer = next(p for p in again.pages if p.title == "Trip Viewer")
+    assert viewer.findChildren(QSplitter)[0].sizes() == sizes
+    again.jobs_dock.show()
+    again.close()
+    QSettings().clear()

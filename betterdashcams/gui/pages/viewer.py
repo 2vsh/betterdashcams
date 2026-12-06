@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
 from ...clips import filter_clips
@@ -195,7 +195,6 @@ class ViewerPage(Page):
         tr.addWidget(self.volume)
         tr.addStretch(1)
         tr.addWidget(self.time_label)
-        ll.addLayout(tr)
 
         # ---------------------------------------------------------- right side
         self.info = StatGrid(columns=2)
@@ -203,6 +202,7 @@ class ViewerPage(Page):
         self.map_link.setOpenExternalLinks(True)
         self.route = RouteMap()
         self.route.setMaximumHeight(220)
+        self.route.setMinimumHeight(90)  # leaves the events list room on small screens
         self.route.seek.connect(self._seek)
         info_box = QWidget()
         il = QVBoxLayout(info_box)
@@ -225,6 +225,8 @@ class ViewerPage(Page):
         right = QSplitter(Qt.Vertical)
         right.addWidget(info_box)
         right.addWidget(tbl)
+        right.setStretchFactor(0, 0)  # extra height goes to the events list, not the mini-map
+        right.setStretchFactor(1, 1)
         right.setSizes([260, 400])
 
         split = QSplitter(Qt.Horizontal)
@@ -234,6 +236,9 @@ class ViewerPage(Page):
         split.setStretchFactor(1, 2)
         split.setSizes([700, 430])
         self.layout_.addWidget(split, 1)
+        # Under the video and side panel, full width: on the left alone this row
+        # made the page (and the window) about 1600 px wide minimum.
+        self.layout_.addLayout(tr)
 
         # ---------------------------------------------------------- timeline
         hidden = str(s.value("viewer/hidden_lanes", "")).split(",")
@@ -256,8 +261,13 @@ class ViewerPage(Page):
             b.setMaximumWidth(40)
             b.clicked.connect(fn)
             frow.addWidget(b)
-        hint = QLabel("wheel = zoom, Shift+wheel = pan · Space play · ←/→ 5 s · J/L 10 s · [ ] events")
+        keys = "wheel = zoom, Shift+wheel = pan · Space play · ←/→ 5 s · J/L 10 s · [ ] events"
+        hint = QLabel(keys)
         hint.setStyleSheet("color: gray;")
+        hint.setToolTip(keys)
+        # Clipped rather than widening the window when there isn't room.
+        hint.setMinimumWidth(1)  # 0 would mean 'no minimum set' to Qt
+        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         frow.addWidget(hint)
         self.layout_.addLayout(frow)
         self.bar = TimelineBar()

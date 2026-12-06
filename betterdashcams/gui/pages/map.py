@@ -88,7 +88,7 @@ class MapPage(Page):
         f1.addSpacing(12)
         f1.addWidget(QLabel("Near"))
         self.near_box = QComboBox()
-        self.near_box.setMinimumWidth(150)
+        self.near_box.setMinimumWidth(120)
         self.near_box.setToolTip("Only trips whose route passes through this place's circle "
                                  "(add places on the Places tab or by right-clicking the map)")
         self.near_box.currentIndexChanged.connect(self._near_changed)
