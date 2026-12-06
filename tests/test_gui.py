@@ -419,10 +419,11 @@ def test_brake_red_stays_readable(app):
     from betterdashcams.gui.timeline_bar import LANE_COLORS, lane_color
     assert LANE_COLORS["brake"].lower() == "#8a0303"  # blood red
     assert LANE_COLORS["brake"] != LANE_COLORS["locked"]
-    for bg in ("#ffffff", "#ececec", "#e9ecef", "#1e1e1e", "#2d2d2d", "#353535"):
+    for bg in ("#ffffff", "#ececec", "#e9ecef", "#1e1e1e", "#2d2d2d", "#353535"):  # light + dark UI
         pal = QPalette()
         pal.setColor(QPalette.Window, QColor(bg))
-        assert _contrast(QColor(lane_color("brake", pal)), QColor(bg)) >= 4.5, bg
+        for lane in ("brake", "locked"):
+            assert _contrast(QColor(lane_color(lane, pal)), QColor(bg)) >= 4.5, (lane, bg)
     dark = QPalette()
     dark.setColor(QPalette.Window, QColor("#2d2d2d"))
     assert lane_color("brake", dark) != lane_color("locked", dark)

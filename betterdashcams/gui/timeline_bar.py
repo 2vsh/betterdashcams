@@ -16,9 +16,10 @@ LANE_COLORS = {
     "moment": "#e6a700", "brake": "#8a0303", "loud": "#ae3ec9", "words": "#1c7ed6",
     "speech": "#74b9ff", "locked": "#c92a2a", "gap": "#868e96",
 }
-# Blood-red brake marks have ~9:1 contrast on light backgrounds but almost none on a
-# dark window, so dark palettes swap in a lighter red for text and thin marks.
-LANE_COLORS_DARK = {"brake": "#ff7373"}
+# Blood-red brake marks (and the locked red) read well on light backgrounds but are
+# too dim on a dark window, so dark palettes swap in lighter shades (>= 4.5:1) for
+# text and thin marks. Locked goes coral so it stays apart from the brake red.
+LANE_COLORS_DARK = {"brake": "#ff7373", "locked": "#ff8a65"}
 
 
 def is_dark(palette: QPalette | None = None) -> bool:
@@ -174,7 +175,7 @@ class TimelineBar(QWidget):
             x0, x1 = self.x_of(seg.offset), self.x_of(seg.end)
             if x1 < LABEL_W or x0 > w:
                 continue
-            col = QColor("#c92a2a") if seg.locked else QColor(text)
+            col = QColor(lane_color("locked", pal)) if seg.locked else QColor(text)
             col.setAlpha(150 if seg.locked else (55 if i % 2 else 30))
             p.fillRect(QRectF(x0, clip_y, max(x1 - x0, 1), CLIP_H), col)
             if x1 - x0 > 46:
