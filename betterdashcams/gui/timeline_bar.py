@@ -5,7 +5,7 @@ pans; hover shows what is under the mouse."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..viewer.markers import LANE_LABELS, LANES, Marker, TripData, fmt_clock
@@ -13,9 +13,26 @@ from ..viewer.timeline import Timeline
 
 LANE_COLORS = {
     "search": "#0ca678",
-    "moment": "#e6a700", "brake": "#e03131", "loud": "#ae3ec9", "words": "#1c7ed6",
+    "moment": "#e6a700", "brake": "#8a0303", "loud": "#ae3ec9", "words": "#1c7ed6",
     "speech": "#74b9ff", "locked": "#c92a2a", "gap": "#868e96",
 }
+# Blood-red brake marks (and the locked red) read well on light backgrounds but are
+# too dim on a dark window, so dark palettes swap in lighter shades (>= 4.5:1) for
+# text and thin marks. Locked goes coral so it stays apart from the brake red.
+LANE_COLORS_DARK = {"brake": "#ff7373", "locked": "#ff8a65"}
+
+
+def is_dark(palette: QPalette | None = None) -> bool:
+    pal = palette if palette is not None else QGuiApplication.palette()
+    return pal.color(QPalette.Window).lightness() < 128
+
+
+def lane_color(lane: str, palette: QPalette | None = None) -> str:
+    """The lane's colour, readable against ``palette``'s window (app palette by default)."""
+    if is_dark(palette):
+        return LANE_COLORS_DARK.get(lane, LANE_COLORS[lane])
+    return LANE_COLORS[lane]
+
 LABEL_W = 78
 RULER_H = 18
 SPEED_H = 46
@@ -129,7 +146,7 @@ class TimelineBar(QWidget):
             y = self._lane_y(lane)
             if i % 2 == 0:
                 p.fillRect(QRectF(LABEL_W, y, w - LABEL_W, LANE_H), faint)
-            p.setPen(QColor(LANE_COLORS[lane]))
+            p.setPen(QColor(lane_color(lane, pal)))
             p.drawText(QRectF(2, y, LABEL_W - 6, LANE_H), Qt.AlignRight | Qt.AlignVCenter,
                        LANE_LABELS[lane])
         clip_y = RULER_H + SPEED_H + LANE_H * len(self.lanes) + 2
@@ -158,7 +175,7 @@ class TimelineBar(QWidget):
             x0, x1 = self.x_of(seg.offset), self.x_of(seg.end)
             if x1 < LABEL_W or x0 > w:
                 continue
-            col = QColor("#c92a2a") if seg.locked else QColor(text)
+            col = QColor(lane_color("locked", pal)) if seg.locked else QColor(text)
             col.setAlpha(150 if seg.locked else (55 if i % 2 else 30))
             p.fillRect(QRectF(x0, clip_y, max(x1 - x0, 1), CLIP_H), col)
             if x1 - x0 > 46:
@@ -211,13 +228,13 @@ class TimelineBar(QWidget):
             if end < self.v0 or m.t > self.v1:
                 continue
             y = self._lane_y(m.lane) + 2
-            col = QColor(LANE_COLORS[m.lane])
+            col = QColor(lane_color(m.lane, pal))
             x0 = self.x_of(m.t)
             if m.end is not None and (m.end - m.t) * px_per_s >= 3:
                 col.setAlpha(150 if m.lane != "speech" else 120)
                 p.fillRect(QRectF(x0, y, (m.end - m.t) * px_per_s, LANE_H - 4), col)
                 if m.lane == "moment":
-                    p.fillRect(QRectF(x0 - 1, y - 1, 3, LANE_H - 2), QColor(LANE_COLORS[m.lane]))
+                    p.fillRect(QRectF(x0 - 1, y - 1, 3, LANE_H - 2), QColor(lane_color(m.lane, pal)))
             else:
                 p.fillRect(QRectF(x0 - 1, y - 1, 3, LANE_H - 2), col)
 
@@ -297,7 +314,7 @@ class TimelineBar(QWidget):
             head += f" · {v:.0f} km/h"
         lines.append(head)
         for m in self.markers_near(x, lane)[:8]:
-            col = LANE_COLORS[m.lane]
+            col = lane_color(m.lane, self.palette())
             det = m.detail if m.detail and m.detail != m.label else ""
             lines.append(f"<span style='color:{col}'>■</span> <b>{fmt_clock(m.t)}</b> "
                          f"{_esc(m.label)}{' – ' + _esc(det[:160]) if det else ''}")
@@ -308,4 +325,4 @@ def _esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-__all__ = ["TimelineBar", "LANE_COLORS"]
+__all__ = ["TimelineBar", "LANE_COLORS", "LANE_COLORS_DARK", "is_dark", "lane_color"]

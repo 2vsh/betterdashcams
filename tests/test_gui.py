@@ -403,3 +403,27 @@ def test_viewer_shows_360_clips_as_a_flat_view(app, tmp_path, monkeypatch):
     assert wait(app, lambda: page.tl.view == "rear", timeout=60)
     assert all(".rear." in s.media.name for s in page.tl.segments)
     win.close()
+
+
+def _contrast(a, b):
+    def lum(c):
+        ch = [x / 255 for x in (c.red(), c.green(), c.blue())]
+        ch = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in ch]
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_brake_red_stays_readable(app):
+    from PySide6.QtGui import QColor, QPalette
+    from betterdashcams.gui.timeline_bar import LANE_COLORS, lane_color
+    assert LANE_COLORS["brake"].lower() == "#8a0303"  # blood red
+    assert LANE_COLORS["brake"] != LANE_COLORS["locked"]
+    for bg in ("#ffffff", "#ececec", "#e9ecef", "#1e1e1e", "#2d2d2d", "#353535"):  # light + dark UI
+        pal = QPalette()
+        pal.setColor(QPalette.Window, QColor(bg))
+        for lane in ("brake", "locked"):
+            assert _contrast(QColor(lane_color(lane, pal)), QColor(bg)) >= 4.5, (lane, bg)
+    dark = QPalette()
+    dark.setColor(QPalette.Window, QColor("#2d2d2d"))
+    assert lane_color("brake", dark) != lane_color("locked", dark)

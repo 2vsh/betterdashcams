@@ -18,7 +18,7 @@ from ..mapview.places import Place
 from ..mapview.routes import MapEvent, RoutePoint, TripRoute
 from ..viewer.markers import LANE_LABELS
 from .tiles import TileCache
-from .timeline_bar import LANE_COLORS
+from .timeline_bar import LANE_COLORS, lane_color
 
 MIN_Z, MAX_Z = 2, 19
 SPEED_STOPS = [(0, "#2b8a3e"), (30, "#94d82d"), (60, "#fab005"), (90, "#f76707"),
@@ -436,7 +436,8 @@ class MapCanvas(QWidget):
         lines = [f"<b>Trip #{r.index}</b> {r.start:%a %Y-%m-%d %H:%M} · {r.distance_km:.1f} km"]
         if pick.event:
             ev = pick.event
-            lines.append(f"<b style='color:{LANE_COLORS.get(ev.lane, '#000')}'>"
+            col = lane_color(ev.lane) if ev.lane in LANE_COLORS else "#000"
+            lines.append(f"<b style='color:{col}'>"
                          f"{LANE_LABELS.get(ev.lane, ev.lane)}</b>: {ev.label}")
             if ev.detail and ev.detail != ev.label:
                 lines.append(ev.detail[:160])

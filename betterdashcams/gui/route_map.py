@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..viewer.markers import TripData
-from .timeline_bar import LANE_COLORS
+from .timeline_bar import lane_color
 
 
 class RouteMap(QWidget):
@@ -104,8 +104,8 @@ class RouteMap(QWidget):
                 continue
             pt = self._point_at(m.t)
             if pt is not None:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(LANE_COLORS[m.lane]))
+                p.setPen(QPen(self.palette().base().color(), 1))  # keeps dark reds visible
+                p.setBrush(QColor(lane_color(m.lane, self.palette())))
                 p.drawEllipse(pt, 3.5, 3.5)
         start, end = self._pts[0][1], self._pts[-1][1]
         p.setPen(QPen(dim, 1))
