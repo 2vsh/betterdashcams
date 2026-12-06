@@ -109,11 +109,16 @@ def test_index_pointing_past_end_of_file(tmp_path):
     assert [f.valid for f in track] == [True] * 5 + [False] * 3
 
 
-def test_file_cut_off_before_moov_has_no_track(tmp_path):
+def test_file_cut_off_before_moov_keeps_the_blocks_that_were_written(tmp_path):
+    """No ``gps `` index (moov never written): the fallback reader recovers the
+    whole blocks that made it to the card, and nothing past the cut."""
     p = _gps_file(tmp_path / "x.MP4", [_fix(i) for i in range(5)])
     data = p.read_bytes()
     p.write_bytes(data[: len(data) // 2])  # power cut: moov never written
-    assert gps.read_track(p) == []
+    track = gps.read_track(p)
+    assert 2 <= len(track) <= 3
+    assert all(f.valid for f in track)
+    assert [f.utc.second for f in track] == list(range(len(track)))
     p.write_bytes(b"")
     assert gps.read_track(p) == []
 
@@ -163,9 +168,11 @@ def cut_card(tmp_path_factory):
              ClipSpec(t + dt.timedelta(seconds=6), 301, 6, speeds=[45.0] * 6),
              ClipSpec(t + dt.timedelta(seconds=12), 302, 6, speeds=[50.0] * 6)]
     card = synthetic.write_card(root, specs, junk=False)
+    # The camera writes moov last: cut inside mdat, before moov and the GPS.
     last = card.path(specs[-1])
     data = last.read_bytes()
-    last.write_bytes(data[: int(len(data) * 0.6)])
+    moov = next(off for kind, off, _ in synthetic._top_boxes(data) if kind == b"moov")
+    last.write_bytes(data[: int(moov * 0.6)])
     return card
 
 
