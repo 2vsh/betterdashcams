@@ -44,7 +44,8 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "builds without libass, e.g. Homebrew's); default auto")
     p.add_argument("--copy", action="store_true",
                    help="stream copy: fast and lossless, no overlay or resize, keyframe cuts")
-    p.add_argument("--camera", choices=["F", "R", "I"], help="camera (default: the moment's, else F)")
+    p.add_argument("--camera", type=str.upper, metavar="F|R|I|...",
+                   help="camera (default: the moment's, else F)")
     p.add_argument("--still", type=Path, metavar="PNG",
                    help="write one preview frame (with overlay) of the first segment, no video")
     p.add_argument("--still-at", type=float, metavar="S",

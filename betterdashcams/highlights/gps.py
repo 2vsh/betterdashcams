@@ -1,4 +1,5 @@
-"""Read the GPS track that Novatek-based dashcams embed in their MP4 files.
+"""Read the GPS track that Novatek-based dashcams embed in their MP4 files
+(other cameras: ``cameras.gpsread``, reached through ``read_track``).
 
 Layout found on this card (checked by hand, see README):
 - ``moov`` holds a ``gps `` atom: 8 bytes of header (version, count), then
@@ -129,11 +130,21 @@ def parse_block(index: int, block: bytes) -> GpsFix:
 
 
 def read_track(path: str | os.PathLike) -> list[GpsFix]:
-    """Return one GpsFix per embedded block (about one per second)."""
+    """Return one GpsFix per second of video (``index`` = second).
+
+    Novatek's ``gps `` atom (the user's camera) is read here and, when it is
+    present, is the answer even if it holds no fix. Files without it go to
+    ``cameras.gpsread`` (BlackVue, Tesla, GoPro, Insta360, sidecar files,
+    ExifTool ...). Either way the result passes the shared glitch filter."""
     size = os.path.getsize(path)
     with open(path, "rb") as f:
+        index = _gps_index(f, size)
+    if not index:
+        from ..cameras.gpsread import read_other
+        return clean_track(read_other(path) or [])
+    with open(path, "rb") as f:
         out = []
-        for i, (off, length) in enumerate(_gps_index(f, size)):
+        for i, (off, length) in enumerate(index):
             if off <= 0 or length <= 0 or off + 60 > size:
                 out.append(GpsFix(i, None, False, None, None, None, None))
                 continue

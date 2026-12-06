@@ -94,6 +94,15 @@ class CombinePage(Page):
 
     # ------------------------------------------------------------------ data
     def on_card_scanned(self, scan: CardScan):
+        # Cameras on this card (Tesla has six, most have one or two).
+        cur = self.camera.currentText()
+        cams = sorted({c.camera for c in scan.videos}) if scan else []
+        items = ["all"] + sorted(set(cams) | {"F", "R", "I"}, key=lambda c: ("FRI".find(c) % 9, c))
+        self.camera.blockSignals(True)
+        self.camera.clear()
+        self.camera.addItems(items)
+        self.camera.setCurrentText(cur if cur in items else "all")
+        self.camera.blockSignals(False)
         self._regroup()
 
     def _filters(self):

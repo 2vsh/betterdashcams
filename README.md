@@ -125,7 +125,11 @@ Every command has `-h` with all its options.
   indexing) runs there as a background `bdc …` process, so the window never
   freezes. Jobs queue up, can be cancelled, and show progress, elapsed time, an
   ETA and their full log, starting with the exact command so you can rerun it
-  in a terminal.
+  in a terminal. When a job ends the status bar says so (with the error if it
+  failed). `Ctrl+J`, or **Jobs** at the bottom right, hides the panel; that
+  button keeps showing the running job's progress.
+* The window remembers its size, the Jobs panel and where you dragged the
+  dividers on each page.
 * **Help:** press `F1`, or the **?** next to a page's title, for help on that
   page. The **Help** page has every topic and a search box. Most buttons and
   tables explain themselves when you hover over them.
@@ -147,6 +151,29 @@ How the camera stores footage:
   interior on multi-camera models).
 * Each clip also holds one GPS fix a second (position, speed, heading), which
   the Trip Viewer, Map, Highlights and Event Search read.
+
+### Other cameras
+
+The layout above is the Viofo / Novatek one. Other brands are recognised by
+their folders and file names, and their GPS is read where the format is
+known; see [docs/cameras.md](docs/cameras.md) for the full table.
+
+| Camera | Folders / names | GPS |
+|---|---|---|
+| Viofo, Vantrue, Rexing, Redtiger, other Novatek | `DCIM/Movie`, `2026_1204_165445_034264F.MP4` | built in (`freeGPS`) |
+| BlackVue | `BlackVue/Record/20230115_143022_NF.mp4` | `.gps` file or built-in NMEA |
+| Tesla | `TeslaCam/RecentClips`, `SavedClips`, `SentryClips` | built in on firmware 2025.44.25+ (HW3+) |
+| Nextbase | `240915_143027_001_FH.MP4`, `Protected` | via ExifTool |
+| Garmin | `DCIM/105UNSVD/GRMN0001.MP4` (time from the file) | via ExifTool |
+| 70mai, Thinkware | `NO20230115-143022-000123F.mp4`, `cont_rec/REC_2023_01_15_14_30_22_F.MP4` | via ExifTool |
+| Insta360 | `DCIM/Camera01/VID_20230115_143022_00_001.insv` | built in (trailer) |
+| GoPro | `DCIM/100GOPRO/GX010001.MP4` (time from the file) | built in (GPMF) |
+| Anything with a date + time in the name | folder names decide locked/parking | `.gpx` / `.nmea` next to the clip, or ExifTool |
+
+If nothing on a card has a known name, every video is used anyway, timed by its
+file date. Install [ExifTool](https://exiftool.org) to read GPS from many more
+cameras (set `BDC_EXIFTOOL` to its path if it isn't on `PATH`, or to `0` to
+turn it off).
 
 ## Trips and combine
 
@@ -446,8 +473,10 @@ computer or an external drive, so you keep them.
 
 1. Pick the **Library** folder once (a big drive; never the card).
 2. Tick **Watch for the card** and **Import automatically when it's plugged
-   in**. The card is recognised by its `DCIM/Movie` folder of camera-named
-   files, on macOS, Windows and Linux. Or press **Import now**.
+   in**. The card is recognised by its camera-named files (`DCIM/Movie`,
+   `BlackVue/Record`, `TeslaCam` and the other brands under
+   [Other cameras](#other-cameras)), on macOS, Windows and Linux. GPS side
+   files (`.gps`, `.nmea`, `.gpx`) are copied with their clips. Or press **Import now**.
 3. Under **Then**, choose what happens to the new clips: **Combine trips**,
    **Transcribe** and **Find highlights**.
 

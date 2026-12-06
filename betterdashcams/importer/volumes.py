@@ -1,7 +1,8 @@
 """Find mounted dashcam cards on macOS, Windows and Linux.
 
-A card is any mounted volume with a ``DCIM/Movie`` or ``DCIM/Photo`` folder
-whose files are named the way the camera names them (see ``clips.py``).
+A card is any mounted volume holding files named the way a dashcam names
+them (any brand in ``cameras.profiles``: DCIM/Movie, BlackVue/Record,
+TeslaCam, Garmin DCIM/105UNSVD, Insta360 DCIM/Camera01 ...).
 Detection only lists folders; it never writes to a volume.
 """
 
@@ -15,7 +16,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..clips import parse_name
 
 CARD_FOLDERS = ("Movie", "Photo")
 
@@ -46,28 +46,70 @@ def _child(parent: Path, name: str) -> Path | None:
     return None
 
 
+def _globbed(root: Path, pattern: tuple[str, ...]) -> list[Path]:
+    """Folders under ``root`` matching ``pattern`` ("*" = any non-hidden
+    folder), case-insensitive."""
+    level = [root]
+    for part in pattern:
+        nxt = []
+        for d in level:
+            if part == "*":
+                try:
+                    nxt += [Path(e.path) for e in os.scandir(d)
+                            if e.is_dir() and not e.name.startswith(".")]
+                except OSError:
+                    pass
+            elif (c := _child(d, part)) is not None:
+                nxt.append(c)
+        level = nxt[:64]
+    return level
+
+
+def card_brand(root: str | os.PathLike, max_files: int = 200) -> str | None:
+    """Camera brand whose files are on this card (``cameras.profiles``), or
+    None. Only lists the folders cameras use (``profiles.CARD_FOLDERS``)."""
+    from ..cameras.profiles import CARD_FOLDERS, detecting_profile
+    root = Path(root)
+    seen: set[Path] = set()
+    for pattern in CARD_FOLDERS:
+        for folder in _globbed(root, pattern):
+            if folder in seen:
+                continue
+            seen.add(folder)
+            try:
+                for n, e in enumerate(os.scandir(folder)):
+                    if n >= max_files:
+                        break
+                    if e.name.startswith(".") or not e.is_file():
+                        continue
+                    brand = detecting_profile(e.name)
+                    if brand:
+                        return brand
+            except OSError:
+                continue
+    return None
+
+
 def is_dashcam_card(root: str | os.PathLike) -> bool:
-    """True if ``root`` has DCIM/Movie or DCIM/Photo holding (or ready to
-    hold) dashcam-named files. An empty Movie folder counts: a freshly
-    formatted card is still the card."""
+    """True if ``root`` holds files named the way a known dashcam names them
+    (any brand in ``cameras.profiles``), or is the user's camera freshly
+    formatted: DCIM/Movie or DCIM/Photo with nothing in them. GoPro and
+    files with only a date in the name don't count (phones, action cams)."""
     root = Path(root)
     try:
+        if card_brand(root):
+            return True
         dcim = _child(root, "DCIM")
         if dcim is None:
             return False
         folders = [f for f in (_child(dcim, n) for n in CARD_FOLDERS) if f is not None]
         if not folders:
             return False
-        any_file = False
         for folder in folders:
             for e in os.scandir(folder):
-                if e.name.startswith(".") or not e.is_file():
-                    continue
-                any_file = True
-                if parse_name(e.name) is not None:
-                    return True
-        # Folders exist but hold only unrecognised files: some other camera.
-        return not any_file
+                if not e.name.startswith(".") and e.is_file():
+                    return False  # files, but not a camera we know
+        return True
     except OSError:
         return False
 

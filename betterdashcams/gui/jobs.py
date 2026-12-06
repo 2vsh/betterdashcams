@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton,
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -220,6 +220,9 @@ class JobManager(QObject):
         self.changed.emit(job)
 
 
+STATE_COLORS = {FAILED: "#c33", DONE: "#2a8a3a", RUNNING: "#1f6fd1"}
+
+
 class JobsPanel(QWidget):
     """Table of every job plus the full log of the selected one."""
 
@@ -301,7 +304,16 @@ class JobsPanel(QWidget):
             item.setText(v)
             if c == 6:
                 item.setToolTip(job.command)
+        state = self.table.item(row, 2)
+        color = STATE_COLORS.get(job.state)
+        state.setForeground(QColor(color) if color else self.palette().text())
         self._update_summary()
+
+    def select(self, job: Job) -> None:
+        """Select a job's row (shows its log)."""
+        row = self.rows.get(job.id)
+        if row is not None:
+            self.table.selectRow(row)
 
     def _update_summary(self) -> None:
         jobs = self.manager.jobs

@@ -18,30 +18,27 @@ File name: ``YYYY_MMDD_HHMMSS_NNNNNN[P]<cam>.<ext>``, for example
 * ``P`` marks parking-mode footage.
 * ``<cam>`` is the camera. Only ``F`` (front) was seen on the card. ``R``
   (rear) and ``I`` (interior) are guesses for multi-channel models.
+
+Other brands (BlackVue, Tesla, Garmin, Nextbase, 70mai, Thinkware, Insta360,
+GoPro, any name with a date and time in it) are recognised by
+``cameras.profiles``; the user's camera is the first profile tried, so its
+files parse exactly as before.
 """
 
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
-VIDEO_EXTS = {".mp4", ".mov", ".ts", ".avi"}
-PHOTO_EXTS = {".jpg", ".jpeg"}
-
-CAMERA_NAMES = {"F": "front", "R": "rear", "I": "interior"}
+from .cameras.profiles import CAMERA_NAMES, PHOTO_EXTS, VIDEO_EXTS, file_time, parse as _parse_profile
 
 # Nominal loop length. Used only when a clip's real duration is unknown.
 DEFAULT_CLIP_SECONDS = 60.0
 
-_NAME_RE = re.compile(
-    r"^(?P<date>\d{4}_\d{4})_(?P<time>\d{6})_(?P<seq>\d{1,8})"
-    r"(?P<parking>P?)(?P<cam>[FRI])\.(?P<ext>[A-Za-z0-9]+)$",
-    re.IGNORECASE,
-)
+_UNKNOWN_TIME = datetime(1970, 1, 1)
 
 
 @dataclass
@@ -51,11 +48,15 @@ class Clip:
     path: Path
     start: datetime
     seq: int
-    camera: str  # "F", "R" or "I"
+    camera: str  # "F", "R", "I" ... (see cameras.profiles.CAMERA_NAMES)
     parking: bool
     locked: bool  # stored in an RO (read-only / event) folder
     is_photo: bool
     duration: float | None = None  # seconds, filled in by probing
+    brand: str = ""  # camera profile that recognised the name
+    has_seq: bool = True  # seq is the camera's running number
+    spherical: bool = False  # 360 footage (e.g. Insta360 .insv)
+    time_from_file: bool = False  # no time in the name; taken from the file
 
     @property
     def end(self) -> datetime:
@@ -72,30 +73,47 @@ class Clip:
             return "photo"
         return "parking" if self.parking else "drive"
 
+    @property
+    def key(self) -> tuple:
+        """Identity of the recording, the same for its copies in the loop and
+        locked folders: the running number when the camera has one, else the
+        start time."""
+        if self.has_seq:
+            return (self.seq, self.camera, self.is_photo)
+        return (self.start, self.camera, self.is_photo)
+
 
 def parse_name(path: str | os.PathLike, root: str | os.PathLike | None = None) -> Clip | None:
-    """Parse one file path. Returns None if the name doesn't match."""
+    """Parse one file path. Returns None if no camera profile recognises the
+    name (see ``cameras.profiles``)."""
     p = Path(path)
-    m = _NAME_RE.match(p.name)
-    if not m:
-        return None
-    ext = "." + m["ext"].lower()
+    ext = p.suffix.lower()
+    if p.name.startswith("."):
+        return None  # hidden, e.g. macOS "._" AppleDouble junk
     if ext not in VIDEO_EXTS and ext not in PHOTO_EXTS:
         return None
     try:
-        start = datetime.strptime(f"{m['date']}_{m['time']}", "%Y_%m%d_%H%M%S")
+        rel_parts = p.relative_to(root).parts if root else p.parts
     except ValueError:
+        rel_parts = p.parts
+    info = _parse_profile(p.name, list(rel_parts[:-1]))
+    if info is None or info.brand == "skip":
         return None
-    rel_parts = p.relative_to(root).parts if root else p.parts
-    locked = any(part.upper() in {"RO", "EVENT", "EMR", "LOCK"} for part in rel_parts[:-1])
+    start, from_file = info.start, False
+    if start is None:
+        start, from_file = (file_time(p) or _UNKNOWN_TIME), True
     return Clip(
         path=p,
         start=start,
-        seq=int(m["seq"]),
-        camera=m["cam"].upper(),
-        parking=bool(m["parking"]),
-        locked=locked,
+        seq=info.seq,
+        camera=info.camera,
+        parking=info.parking,
+        locked=info.locked,
         is_photo=ext in PHOTO_EXTS,
+        brand=info.brand,
+        has_seq=info.has_seq,
+        spherical=info.spherical,
+        time_from_file=from_file,
     )
 
 
@@ -140,7 +158,8 @@ def find_dcim(root: str | os.PathLike) -> Path:
 
 
 def scan_card(root: str | os.PathLike, *, photos: bool = False,
-              progress: Callable[[int, str], None] | None = None) -> list[Clip]:
+              progress: Callable[[int, str], None] | None = None,
+              fallback: bool = True) -> list[Clip]:
     """Return every recognised clip under ``root`` in recording order
     (start time, see ``sort_recording_order`` for clock changes).
 
@@ -150,10 +169,17 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False,
     either copy is locked (the loop folder is walked before RO, so "first
     found" alone would drop the lock).
 
+    Cameras without a running number (BlackVue, Tesla ...) are matched by
+    start time and camera instead of the sequence number.
+
+    If no file has a name any camera profile knows and ``fallback`` is on,
+    every video is used, timed by its modification time minus its duration.
+
     ``progress(files_seen, folder)`` is called after each folder is listed.
     """
     base = find_dcim(root)
-    found: dict[tuple[int, str, bool], Clip] = {}
+    found: dict[tuple, Clip] = {}
+    unnamed: list[Path] = []
     seen = 0
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
@@ -164,12 +190,26 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False,
             if name.startswith("."):
                 continue
             clip = parse_name(Path(dirpath) / name, base)
-            if clip is None or (clip.is_photo and not photos):
+            if clip is None:
+                if fallback and Path(name).suffix.lower() in VIDEO_EXTS:
+                    unnamed.append(Path(dirpath) / name)
                 continue
-            key = (clip.seq, clip.camera, clip.is_photo)
+            if clip.is_photo and not photos:
+                continue
+            key = clip.key
             prev = found.get(key)
             if prev is None or (clip.locked and not prev.locked):
                 found[key] = clip
+    if not found and unnamed:
+        # Nothing on the card has a name we know: some other camera. Use
+        # every video with its time taken from the file.
+        for p in unnamed:
+            rel = p.relative_to(base).parts[:-1]
+            from .cameras.profiles import _folder_flags
+            locked, parking = _folder_flags([d.upper() for d in rel])
+            c = Clip(p, file_time(p) or _UNKNOWN_TIME, 0, "F", parking, locked, False,
+                     brand="Unknown camera", has_seq=False, time_from_file=True)
+            found[(p,)] = c
     return sort_recording_order(found.values())
 
 

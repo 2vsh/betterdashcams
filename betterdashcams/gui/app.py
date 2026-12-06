@@ -10,12 +10,13 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QDockWidget, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QStackedWidget, QToolBar, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QSplitter, QStackedWidget, QToolBar, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from .. import __version__
 from .context import AppContext
-from .jobs import JobsPanel
+from .jobs import CANCELLED, DONE, FAILED, JobsPanel, fmt_secs
 from .pages import PAGES
 from .widgets import PathPicker
 
@@ -64,11 +65,18 @@ class MainWindow(QMainWindow):
         self.nav.setFixedWidth(170)
         self.stack = QStackedWidget()
         self.pages = []
-        for cls in PAGES:
+        for i, cls in enumerate(PAGES):
             page = cls(self.ctx)
             self.pages.append(page)
             self.stack.addWidget(page)
             self.nav.addItem(cls.title)
+            keys = f"Ctrl+{i + 1}" if i < 9 else ""
+            if cls.title == "Help":
+                keys = "F1 for the page you are on"
+            tip = f"<b>{cls.title}</b>" + (f"  ({keys})" if keys else "")
+            if cls.description:
+                tip += f"<br>{cls.description}"
+            self.nav.item(i).setToolTip(tip)
         self.nav.currentRowChanged.connect(self._show_page)
         self.ctx.page_requested.connect(self.show_page)
         central = QWidget()
@@ -84,15 +92,30 @@ class MainWindow(QMainWindow):
         dock = QDockWidget("Jobs", self)
         dock.setObjectName("jobs")
         dock.setWidget(self.jobs_panel)
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable
+                         | QDockWidget.DockWidgetClosable)
         self.addDockWidget(Qt.BottomDockWidgetArea, dock)
-        self.resizeDocks([dock], [230], Qt.Vertical)
+        self.resizeDocks([dock], [170], Qt.Vertical)
+        self.jobs_dock = dock
+        # Ctrl+J or the status-bar button hides/shows the panel (it stays out of the way
+        # when nothing runs, and the button still shows progress while it is hidden).
+        toggle = dock.toggleViewAction()
+        toggle.setShortcut(QKeySequence("Ctrl+J"))
+        self.addAction(toggle)
+        self.jobs_btn = QToolButton()
+        self.jobs_btn.setAutoRaise(True)
+        self.jobs_btn.setToolTip("Show or hide the Jobs panel (Ctrl+J)")
+        self.jobs_btn.clicked.connect(lambda: dock.setVisible(not dock.isVisible()))
+        dock.visibilityChanged.connect(lambda _v: self._update_jobs_btn())
 
         # ------------------------------------------------------ status bar
         self.env_label = QLabel(self._env_text())
+        self.statusBar().addPermanentWidget(self.jobs_btn)
         self.statusBar().addPermanentWidget(self.env_label)
         self.ctx.status.connect(lambda msg: self.statusBar().showMessage(msg))
         self.ctx.jobs.changed.connect(self._update_title)
+        self.ctx.jobs.finished.connect(self._job_finished)
+        self._update_jobs_btn()
         # Elapsed/ETA columns tick even when a job prints nothing for a while.
         self._ticker = QTimer(self, interval=1000)
         self._ticker.timeout.connect(self._tick)
@@ -107,6 +130,7 @@ class MainWindow(QMainWindow):
         help_act.triggered.connect(self.show_help)
         self.addAction(help_act)
 
+        self._restore_layout()
         self.nav.setCurrentRow(int(self.ctx.settings.value("ui/page", 0)) % len(self.pages))
         if self.ctx.card:
             QTimer.singleShot(0, self.ctx.rescan)
@@ -164,6 +188,70 @@ class MainWindow(QMainWindow):
             pct = f" {j.done / j.total:.0%}" if j.total else ""
             extra = f" — {j.title}{pct}"
         self.setWindowTitle(f"betterdashcams {__version__}{extra}")
+        self._update_jobs_btn()
+
+    def _update_jobs_btn(self) -> None:
+        jobs = self.ctx.jobs
+        running, active = jobs.running(), jobs.active()
+        failed = sum(1 for j in jobs.jobs if j.state == FAILED)
+        if running:
+            j = running[0]
+            pct = f" {j.done / j.total:.0%}" if j.total else ""
+            text = f"Jobs: {j.title}{pct}"
+            queued = len(active) - len(running)
+            if queued:
+                text += f" (+{queued} queued)"
+        elif failed:
+            text = f"Jobs: {failed} failed"
+        else:
+            text = "Jobs"
+        shown = self.jobs_dock.isVisible()
+        self.jobs_btn.setText(("▾ " if shown else "▸ ") + text)
+        self.jobs_btn.setStyleSheet("color: #c33;" if failed and not running else "")
+
+    def _job_finished(self, job) -> None:
+        """Say how a job ended, in the status bar, even when its page isn't on screen."""
+        took = fmt_secs(job.elapsed)
+        if job.state == DONE:
+            msg = f"✓ {job.title}: done in {took}"
+        elif job.state == CANCELLED:
+            msg = f"{job.title}: cancelled after {took}"
+        else:
+            msg = f"✗ {job.title}: failed (exit {job.exit_code}) after {took}"
+            if job.last_line:
+                msg += f": {job.last_line[:160]}"
+            msg += " (Ctrl+J for its log)"
+            self.jobs_panel.select(job)
+        self.statusBar().showMessage(msg)
+        self._update_jobs_btn()
+
+    # ------------------------------------------------------------ layout memory
+    def _splitters(self):
+        """(settings key, splitter) for every splitter on every page, in a stable order."""
+        for page in self.pages:
+            for i, sp in enumerate(page.findChildren(QSplitter)):
+                yield f"ui/split/{page.title}/{i}/{sp.count()}", sp
+        for i, sp in enumerate(self.jobs_panel.findChildren(QSplitter)):
+            yield f"ui/split/jobs/{i}/{sp.count()}", sp
+
+    def _restore_layout(self) -> None:
+        s = self.ctx.settings
+        geo, state = s.value("ui/geometry"), s.value("ui/state")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        if state is not None:
+            self.restoreState(state)
+        for key, sp in self._splitters():
+            v = s.value(key)
+            if v is not None:
+                sp.restoreState(v)
+
+    def save_layout(self) -> None:
+        s = self.ctx.settings
+        s.setValue("ui/geometry", self.saveGeometry())
+        s.setValue("ui/state", self.saveState())
+        for key, sp in self._splitters():
+            s.setValue(key, sp.saveState())
 
     def closeEvent(self, event) -> None:
         active = self.ctx.jobs.active()
@@ -176,6 +264,7 @@ class MainWindow(QMainWindow):
                 return
             for job in active:
                 self.ctx.jobs.cancel(job)
+        self.save_layout()
         event.accept()
 
 

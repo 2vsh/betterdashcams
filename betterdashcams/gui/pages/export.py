@@ -277,6 +277,14 @@ class ExportPage(Page):
         self._refresh_recent()
 
     def on_card_scanned(self, scan):
+        cams = sorted({c.camera for c in getattr(scan, "videos", [])} - {"F", "R", "I"})
+        if cams:
+            cur = self.clip_cam.currentText()
+            self.clip_cam.blockSignals(True)
+            self.clip_cam.clear()
+            self.clip_cam.addItems(["F", "R", "I"] + cams)
+            self.clip_cam.setCurrentText(cur)
+            self.clip_cam.blockSignals(False)
         if self.source.currentText() == "Card":
             self._timeline_cache = None
             self._plan_clip()
