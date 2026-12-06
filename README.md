@@ -27,7 +27,8 @@ Everything runs on your own computer. The SD card is only ever read.
 [Driving stats](#driving-stats) ·
 [Importing footage](#importing-footage) ·
 [Troubleshooting](#troubleshooting) ·
-[For developers](#for-developers)
+[For developers](#for-developers) ·
+[License](#license)
 
 ## Download the app
 
@@ -597,3 +598,9 @@ brake), a locked clip, a horn, a muted mic, a parking clip and a photo, made by
 there. CI runs the suite on Linux, macOS and Windows for every pull request.
 GUI tests run offscreen (`QT_QPA_PLATFORM=offscreen`) and are skipped when
 PySide6 is not installed.
+
+## License
+
+The packaged app bundles FFmpeg (GPL), Qt/PySide6 (LGPL) and other
+open-source pieces; the optional extras download open model weights. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each one's licence.

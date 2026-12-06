@@ -1,6 +1,6 @@
 """GPS glitch filtering. Real case (Feb 2026 clip): one second mid-drive held a
-block flagged as a fix but with lat cut to 3455.0, lon 0.0 and speed 0. The map
-drew a line from Alabama to the prime meridian."""
+block flagged as a fix but with lat cut to 3944.0, lon 0.0 and speed 0. The map
+drew a line from the route to the prime meridian."""
 import datetime as dt
 import struct
 
@@ -38,30 +38,30 @@ def gps_clip(path, fixes, seconds=60, start_utc=UTC):
 
 
 def _corrupt_block(utc):
-    """The bad block from the real clip: 'ANW', lat 3455.0, lon 0.0, speed 0."""
-    b = bytearray(gps_block(utc, 34.92, -87.64, 90.0))
-    b[44:60] = struct.pack("<4f", 3455.0, 0.0, 0.0, 0.0)
+    """Shaped like the bad block from the real clip (made-up position): 'ANW', lat 3944.0, lon 0.0, speed 0."""
+    b = bytearray(gps_block(utc, 39.74, -104.99, 90.0))
+    b[44:60] = struct.pack("<4f", 3944.0, 0.0, 0.0, 0.0)
     return bytes(b)
 
 
 def test_corrupt_block_is_no_fix():
-    assert gps.parse_block(0, gps_block(UTC, 34.92, -87.64, 90.0)).valid
+    assert gps.parse_block(0, gps_block(UTC, 39.74, -104.99, 90.0)).valid
     assert not gps.parse_block(4, _corrupt_block(UTC)).valid
-    b = bytearray(gps_block(UTC, 34.92, -87.64, 90.0))
+    b = bytearray(gps_block(UTC, 39.74, -104.99, 90.0))
     b[44:48] = struct.pack("<f", 3475.0)  # 75 minutes: not NMEA
     assert not gps.parse_block(0, bytes(b)).valid
-    b = bytearray(gps_block(UTC, 34.92, -87.64, 90.0))
+    b = bytearray(gps_block(UTC, 39.74, -104.99, 90.0))
     b[42:43] = b"\0"  # no hemisphere
     assert not gps.parse_block(0, bytes(b)).valid
 
 
-def _pts(n=30, lat=34.92, lon=-87.64, step=0.0003):
+def _pts(n=30, lat=39.74, lon=-104.99, step=0.0003):
     return [(float(i), lat + i * step, lon) for i in range(n)]  # ~33 m/s
 
 
 def test_drop_glitches_single_far_fix():
     pts = _pts()
-    pts[4] = (4.0, 34.9167, -0.0)
+    pts[4] = (4.0, 39.7333, -0.0)
     kept, dropped = gps.drop_glitches(pts, lambda p: p)
     assert dropped == 1 and 4.0 not in [p[0] for p in kept]
 
@@ -81,7 +81,7 @@ def test_drop_glitches_short_bad_run_and_bad_values():
     pts[20] = (20.0, 0.0, 0.0)
     pts[21] = (21.0, 95.0, -87.0)
     kept, dropped = gps.drop_glitches(pts, lambda p: p)
-    assert dropped == 4 and all(abs(p[2] + 87.64) < 1e-9 for p in kept)
+    assert dropped == 4 and all(abs(p[2] + 104.99) < 1e-9 for p in kept)
 
 
 def test_drop_glitches_keeps_real_track():
@@ -94,7 +94,7 @@ def test_drop_glitches_keeps_real_track():
 
 
 def _clip_with_glitch(path):
-    fixes = [(34.9200 + i * 0.00015, -87.6400, 60.0) for i in range(60)]
+    fixes = [(39.7400 + i * 0.00015, -104.9900, 60.0) for i in range(60)]
     gps_clip(path, fixes, 60, start_utc=UTC)
     data = bytearray(path.read_bytes())
     # Overwrite block 4 in place with the corrupt one (blocks follow ftyp + mdat header).
@@ -126,8 +126,8 @@ def test_map_route_filters_old_cached_glitch(tmp_path, cache):
         hits = misses = 0
 
         def get(self, clip, brake_g=0.35):
-            fix = [[i, 34.92 + i * 0.00015, -87.64, 60.0] for i in range(60)]
-            fix[4] = [4, 34.916667, -0.0, 0.0]
+            fix = [[i, 39.74 + i * 0.00015, -104.99, 60.0] for i in range(60)]
+            fix[4] = [4, 39.733333, -0.0, 0.0]
             return {"dur": 60.0, "fix": fix, "brake": []}
 
         def save(self):
@@ -143,8 +143,8 @@ def test_library_reads_drop_glitches(tmp_path):
     lib = Library(tmp_path / "lib")
     name = "2026_0219_115812_000190F.MP4"
     cid = lib.record(parse_name(lib.dcim / "Movie" / name, lib.dcim), f"DCIM/Movie/{name}", 10, "h")
-    pts = [(cid, float(t), None, 34.92 + t * 0.00015, -87.64, 60.0, 0.0) for t in range(20)]
-    pts[4] = (cid, 4.0, None, 34.916667, -0.0, 0.0, 0.0)
+    pts = [(cid, float(t), None, 39.74 + t * 0.00015, -104.99, 60.0, 0.0) for t in range(20)]
+    pts[4] = (cid, 4.0, None, 39.733333, -0.0, 0.0, 0.0)
     with lib.db() as con:
         con.executemany("INSERT INTO gps VALUES (?,?,?,?,?,?,?)", pts)
         con.execute("UPDATE clips SET gps_points=? WHERE id=?", (len(pts), cid))
