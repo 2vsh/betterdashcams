@@ -308,6 +308,21 @@ def test_import_page_auto_imports_and_checks(app, tmp_path, monkeypatch):
     win.close()
 
 
+def _widest(win):
+    """Which widgets make each too-wide page wide (for the failure message)."""
+    out = {"window": win.minimumSizeHint().width()}
+    for p in win.pages:
+        w = p.minimumSizeHint().width()
+        if w > 1000:
+            leaves = sorted(((c.minimumSizeHint().width(), type(c).__name__,
+                              (c.text() if hasattr(c, "text") and callable(c.text) else "")[:30])
+                             for c in p.findChildren(QtWidgets.QWidget)
+                             if c.minimumSizeHint().width() > 150 and not c.children()),
+                            reverse=True)[:6]
+            out[p.title] = (w, leaves)
+    return out
+
+
 def test_window_fits_a_laptop_screen(app):
     # Every page must fit a 1280 px wide screen (the Trip Viewer once forced ~1600 px).
     from betterdashcams.gui.app import MainWindow
@@ -317,8 +332,7 @@ def test_window_fits_a_laptop_screen(app):
     win = MainWindow()
     win.show()
     assert wait(app, lambda: not win.ctx.scanning)
-    assert win.minimumSizeHint().width() <= 1280, {
-        p.title: p.minimumSizeHint().width() for p in win.pages}
+    assert win.minimumSizeHint().width() <= 1280, _widest(win)
     win.close()
 
 
