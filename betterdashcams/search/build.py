@@ -22,13 +22,28 @@ class Item:
     meta: dict  # source, start, kind, locked, camera, clips (combined videos), ...
 
 
+# 360 clips are indexed once per flat view, so a search finds a car beside
+# or behind you too. Each view is its own index entry: "<stem>@rear".
+SEARCH_VIEWS = ("front", "rear", "left", "right")
+
+
+def per_view(item: Item, spherical: bool | None = None) -> list[Item]:
+    """``item`` as one Item per 360 view, or unchanged for ordinary video."""
+    if spherical is None:
+        from ..cameras.spherical import is_spherical
+        spherical = is_spherical(item.path)
+    if not spherical:
+        return [item]
+    return [Item(item.path, f"{item.stem}@{v}", {**item.meta, "view": v}) for v in SEARCH_VIEWS]
+
+
 def items_from_clips(clips) -> list[Item]:
     out = []
     for c in clips:
-        out.append(Item(Path(c.path), clip_key(c.path), {
+        out += per_view(Item(Path(c.path), clip_key(c.path), {
             "source": str(c.path), "start": c.start.isoformat(timespec="seconds"),
             "kind": c.kind, "locked": c.locked, "camera": c.camera, "seq": c.seq,
-        }))
+        }), bool(getattr(c, "spherical", False)) or Path(c.path).suffix.lower() == ".insv")
     return out
 
 
@@ -66,7 +81,7 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
         t0 = time.monotonic()
         # Shared decode: grabs the audio for highlights/transcription in the same read.
         from ..decode import frames as decode_frames
-        f = decode_frames(it.path, step, fast=fast)
+        f = decode_frames(it.path, step, fast=fast, view=it.meta.get("view"))
         thumbs = [fr.jpeg(im) for im in f.images]
         return f, thumbs, time.monotonic() - t0
 

@@ -73,8 +73,12 @@ def thin(times: list[float], step: float) -> list[int]:
 
 
 def sample(path: str | Path, step: float = 1.0, *, fast: bool = True,
-           width: int = WIDTH, height: int = HEIGHT, extra_output: list[str] | None = None) -> Frames:
+           width: int = WIDTH, height: int = HEIGHT, extra_output: list[str] | None = None,
+           view: str | None = None) -> Frames:
     """About one frame every ``step`` seconds of the whole video.
+
+    ``view`` ("front", "rear", "left", "right") reframes 360 video into that
+    flat view first (``cameras.spherical``); ordinary video ignores it.
 
     ``extra_output`` adds a second ffmpeg output to the first pass, so other
     data (the audio, see ``betterdashcams.decode``) comes out of the same read.
@@ -85,7 +89,8 @@ def sample(path: str | Path, step: float = 1.0, *, fast: bool = True,
     extra = list(extra_output or [])
     if fast:
         cmd = base + ["-skip_frame", "nokey", "-i", str(path),
-                      "-vf", f"scale={width}:{height},showinfo", "-fps_mode", "passthrough"] + out + extra
+                      *_video(path, view, f"scale={width}:{height},showinfo"),
+                      "-fps_mode", "passthrough"] + out + extra
         extra = []
         times, images, _ = _run(cmd, width, height)
         keep = thin(times, step)
@@ -94,14 +99,20 @@ def sample(path: str | Path, step: float = 1.0, *, fast: bool = True,
             # Keyframes close enough together to give roughly the asked rate?
             if span / (len(keep) - 1) <= step * 1.6:
                 return Frames([times[i] for i in keep], [images[i] for i in keep], "keyframes")
-    cmd = base + ["-i", str(path), "-vf", f"fps=1/{step:g},scale={width}:{height},showinfo"] + out + extra
+    cmd = base + ["-i", str(path), *_video(path, view, f"fps=1/{step:g},scale={width}:{height},showinfo")
+                  ] + out + extra
     times, images, _ = _run(cmd, width, height)
     times = [t if t == t else i * step for i, t in enumerate(times)]
     return Frames(times, images, "decode")
 
 
+def _video(path, view: str | None, then: str) -> list[str]:
+    from ..cameras.spherical import ffmpeg_video_args
+    return ffmpeg_video_args(path, view, then)
+
+
 def window(path: str | Path, start: float, end: float, count: int = 6,
-           width: int = WIDTH, height: int = HEIGHT) -> Frames:
+           width: int = WIDTH, height: int = HEIGHT, view: str | None = None) -> Frames:
     """``count`` frames spread evenly over [start, end] seconds (for re-checking)."""
     ffmpeg = require("ffmpeg")
     start = max(0.0, start)
@@ -109,7 +120,8 @@ def window(path: str | Path, start: float, end: float, count: int = 6,
     rate = count / span
     cmd = [ffmpeg, "-hide_banner", "-nostats", "-loglevel", "info", "-nostdin",
            "-ss", f"{start:.3f}", "-i", str(path), "-t", f"{span:.3f}",
-           "-vf", f"fps={rate:.5f},scale={width}:{height},showinfo", "-frames:v", str(count),
+           *_video(path, view, f"fps={rate:.5f},scale={width}:{height},showinfo"),
+           "-frames:v", str(count),
            "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     times, images, _ = _run(cmd, width, height)
     times = [start + (t if t == t else i / rate) for i, t in enumerate(times)]

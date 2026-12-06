@@ -63,6 +63,7 @@ class Moment:
     said: str = ""         # nearby transcript text, if any
     boosts: list[str] = field(default_factory=list)
     recheck: dict | None = None        # {"yes": prob, "answer": text, "model": id}
+    view: str | None = None            # 360 clips: which flat view matched (front/rear/left/right)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -192,7 +193,8 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
         if f.kinds and m.get("kind") not in f.kinds:
             ok = False
         if f.stems is not None:
-            names = {s.stem} | {Path(c["file"]).stem for c in m.get("clips") or []}
+            names = ({s.stem, Path(s.path).stem}
+                     | {Path(c["file"]).stem for c in m.get("clips") or []})
             if not names & f.stems:
                 ok = False
         if not ok:
@@ -276,7 +278,7 @@ def _moment(index, embedder, query, src: Source, i: int, score: float, raw: floa
                 frame=i, time=w.isoformat(timespec="seconds") if w else None,
                 speed_kmh=None if sp != sp else round(sp, 1),
                 locked=bool(src.meta.get("locked")), kind=str(src.meta.get("kind") or ""),
-                clip_source=cpath, clip_offset=round(coff, 2))
+                clip_source=cpath, clip_offset=round(coff, 2), view=src.meta.get("view"))
     brakes = [b for b in src.meta.get("braking") or [] if abs(b["offset"] - t) <= 6]
     if brakes:
         mo.braking = brakes[0].get("detail", "hard brake")

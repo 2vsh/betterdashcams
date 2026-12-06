@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 DEFAULT_INDEX = str(Path.home() / "dashcam" / "search-index")
-VIDEO_EXTS = {".mp4", ".mov"}
+VIDEO_EXTS = {".mp4", ".mov", ".insv"}
 
 
 def _when(text: str | None, end: bool = False) -> datetime | None:
@@ -79,12 +79,12 @@ def add_parser(sub) -> None:
 
 def collect_items(paths, args):
     from ..clips import filter_clips, find_dcim, scan_card
-    from .build import item_from_video, items_from_clips
+    from .build import item_from_video, items_from_clips, per_view
     items = []
     for raw in paths:
         p = Path(raw)
         if p.is_file():
-            items.append(item_from_video(p))
+            items += per_view(item_from_video(p))
             continue
         if not p.is_dir():
             print(f"not found: {p}", file=sys.stderr)
@@ -98,9 +98,10 @@ def collect_items(paths, args):
                      and (not since or c.start >= since) and (not until or c.start < until)]
             items += items_from_clips(clips)
         else:  # e.g. the combine output folder
-            items += [item_from_video(f) for f in sorted(find_dcim(p).iterdir())
+            items += [x for f in sorted(find_dcim(p).iterdir())
                       if f.suffix.lower() in VIDEO_EXTS and not f.name.startswith(".")
-                      and not f.name.endswith(".partial.mp4")]
+                      and not f.name.endswith(".partial.mp4")
+                      for x in per_view(item_from_video(f))]
     return items[: args.limit] if args.limit else items
 
 

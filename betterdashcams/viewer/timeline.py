@@ -21,7 +21,7 @@ import struct
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from ..clips import DEFAULT_CLIP_SECONDS, Clip
 
@@ -59,6 +59,7 @@ class Timeline:
     kind: str = "drive"
     combined: Path | None = None  # set when playing one combined video
     utc_offset_hours: float | None = None
+    view: str | None = None  # 360 footage: the flat view the media files show
     _starts: list[float] = field(default_factory=list, repr=False)
 
     def __post_init__(self):
@@ -184,6 +185,34 @@ def from_clips(clips: Iterable[Clip], title: str = "") -> Timeline:
     kinds = {c.kind for c in clips}
     return Timeline(segs, title=title, camera="".join(sorted(cams)),
                     kind=kinds.pop() if len(kinds) == 1 else "mixed")
+
+
+def spherical_media(tl: Timeline) -> list[Path]:
+    """The timeline's 360 media files (Insta360 .insv, 360 combined trips)."""
+    from ..cameras.spherical import is_spherical
+    return [m for m in tl.media_files if is_spherical(m)]
+
+
+def with_view(tl: Timeline, view: str,
+              progress: Callable[[int, int, str], None] | None = None) -> Timeline:
+    """``tl`` with every 360 media file swapped for a flat ``view`` copy
+    (``cameras.spherical.flat_proxy``, cached). Same timings, so markers,
+    GPS and transcripts line up unchanged. ``progress(done, total, name)``."""
+    import dataclasses
+    from ..cameras.spherical import check_view, flat_proxy
+    check_view(view)
+    todo = spherical_media(tl)
+    if not todo:
+        return tl
+    swap: dict[Path, Path] = {}
+    for i, m in enumerate(todo):
+        if progress:
+            progress(i, len(todo), m.name)
+        swap[m] = flat_proxy(m, view)
+    if progress:
+        progress(len(todo), len(todo), "")
+    segs = [dataclasses.replace(s, media=swap.get(s.media, s.media)) for s in tl.segments]
+    return dataclasses.replace(tl, segments=segs, view=view, _starts=[])
 
 
 def sidecar_for(video: str | os.PathLike) -> Path:

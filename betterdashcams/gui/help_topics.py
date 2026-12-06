@@ -71,6 +71,11 @@ still works: clips are timed by their file dates (no GPS unless ExifTool is
 installed). Tesla uses more cameras: `LR`/`RR` left/right repeater, `LP`/`RP`
 pillars.
 
+360 clips (Insta360 `.insv`) are played as a flat view: pick **front**,
+**rear**, **left** or **right** in the Trip Viewer's **360 view** box (each
+view is prepared once per clip, then cached). Export has the same choice, and
+Event Search looks in all four directions.
+
 If the page is empty, check the path at the top points at the card's root
 (the folder that contains `DCIM`), then press **Rescan**.
 """, page="Card"),

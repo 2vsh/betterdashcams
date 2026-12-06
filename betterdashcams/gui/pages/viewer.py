@@ -12,7 +12,7 @@ import bisect
 from datetime import timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
@@ -24,7 +24,7 @@ from ...combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
 from ...viewer.markers import (
     LANE_LABELS, LANES, Marker, TripData, external_markers, fmt_clock, load_trip_data,
 )
-from ...viewer.timeline import Timeline, from_clips, from_combined
+from ...viewer.timeline import Timeline, from_clips, from_combined, spherical_media, with_view
 from ..context import CardScan
 from ..tasks import run_bg
 from ..widgets import DataTable, PathPicker, StatGrid, open_path
@@ -81,9 +81,27 @@ class ViewerPage(Page):
         self.find_btn.clicked.connect(self._find_highlights)
         self.source_label = QLabel()
         self.source_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # 360 footage (Insta360): played as a flat view, reframed by FFmpeg.
+        self._raw_tl: Timeline | None = None  # the 360 timeline before reframing
+        self.view_label = QLabel("360 view")
+        self.view_box = QComboBox()
+        self.view_box.addItems(["front", "rear", "left", "right"])
+        self.view_box.setCurrentText(str(s.value("viewer/view360", "front")))
+        self.view_box.setToolTip("360 clips are shown as a flat view in this direction. Each view "
+                                 "is prepared once per clip (FFmpeg) and kept in the cache.")
+        self.view_box.activated.connect(self._view_changed)
+        self._view_progress = {"msg": ""}
+        self._view_timer = QTimer(self)
+        self._view_timer.setInterval(400)
+        self._view_timer.timeout.connect(
+            lambda: self._view_progress["msg"] and self._loading(self._view_progress["msg"]))
+        for w in (self.view_label, self.view_box):
+            w.setVisible(False)
         src = QHBoxLayout()
         src.addWidget(QLabel("Trip"))
         src.addWidget(self.trip_box, 1)
+        src.addWidget(self.view_label)
+        src.addWidget(self.view_box)
         src.addWidget(open_btn)
         src.addWidget(self.reload_btn)
         src.addWidget(self.find_btn)
@@ -349,8 +367,8 @@ class ViewerPage(Page):
     def _open_clips(self, clips, title: str) -> None:
         self._loading(f"Reading {len(clips)} clips…")
         gen = self._next_gen()
-        run_bg(lambda: from_clips(clips, title),
-               lambda tl: gen == self._gen and self.set_timeline(tl),
+        run_bg(lambda: _with_360(from_clips(clips, title)),
+               lambda r: gen == self._gen and self._loaded(gen, *r),
                lambda err: self._failed(gen, err))
 
     def _open_combined(self) -> None:
@@ -365,9 +383,53 @@ class ViewerPage(Page):
         self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
         self._loading(f"Opening {Path(path).name}…")
         gen = self._next_gen()
-        run_bg(lambda: from_combined(path),
-               lambda tl: gen == self._gen and self.set_timeline(tl),
+        run_bg(lambda: _with_360(from_combined(path)),
+               lambda r: gen == self._gen and self._loaded(gen, *r),
                lambda err: self._failed(gen, err))
+
+    # ------------------------------------------------------------ 360 views
+    def _loaded(self, gen: int, tl: Timeline, is360: bool) -> None:
+        for w in (self.view_label, self.view_box):
+            w.setVisible(is360)
+        if not is360:
+            self._raw_tl = None
+            self.set_timeline(tl)
+            return
+        self._raw_tl = tl
+        self._apply_view(gen)
+
+    def _apply_view(self, gen: int) -> None:
+        tl, view = self._raw_tl, self.view_box.currentText()
+        if tl is None:
+            return
+        prog = self._view_progress
+        prog["msg"] = f"Preparing the {view} view of the 360 footage…"
+        self._loading(prog["msg"])
+
+        def step(done: int, total: int, name: str) -> None:
+            prog["msg"] = (f"Preparing the {view} view of the 360 footage: clip {done + 1} of "
+                           f"{total} ({name}). Done once per clip, then cached.") if name else ""
+
+        def finish(ntl):
+            self._view_timer.stop()
+            if gen == self._gen:
+                self.set_timeline(ntl)
+
+        def fail(err):
+            self._view_timer.stop()
+            self._failed(gen, err)
+
+        self._view_timer.start()
+        run_bg(lambda: with_view(tl, view, step), finish, fail)
+
+    def _view_changed(self, _i: int = 0) -> None:
+        self.ctx.settings.setValue("viewer/view360", self.view_box.currentText())
+        if self._raw_tl is None:
+            return
+        if self.tl and self.tl.segments:
+            seg, into = self.tl.locate(self._now())
+            self._pending_seek = (seg.name, into + PREROLL)  # stay at the same moment
+        self._apply_view(self._next_gen())
 
     def set_timeline(self, tl: Timeline) -> None:
         self.tl = tl
@@ -415,6 +477,8 @@ class ViewerPage(Page):
         if tl.start:
             end = tl.wall_at(tl.duration)
             bits.append(f"{tl.start:%Y-%m-%d %H:%M:%S} → {end:%H:%M:%S}" if end else "")
+        if tl.view:
+            bits.append(f"360 footage, {tl.view} view")
         if locked:
             bits.append(f"{locked} locked")
         if gaps:
@@ -731,3 +795,9 @@ class ViewerPage(Page):
 
 
 __all__ = ["ViewerPage"]
+
+
+def _with_360(tl: Timeline) -> tuple[Timeline, bool]:
+    """(timeline, whether it holds 360 footage); runs on the worker thread
+    because finding out may probe the files."""
+    return tl, bool(spherical_media(tl))

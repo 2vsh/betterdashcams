@@ -170,6 +170,10 @@ known; see [docs/cameras.md](docs/cameras.md) for the full table.
 | GoPro | `DCIM/100GOPRO/GX010001.MP4` (time from the file) | built in (GPMF) |
 | Anything with a date + time in the name | folder names decide locked/parking | `.gpx` / `.nmea` next to the clip, or ExifTool |
 
+360 clips (Insta360) are shown as a flat front, rear, left or right view: pick
+it in the Trip Viewer, with `bdc export --view`, and Event Search indexes all
+four directions. See [docs/cameras.md](docs/cameras.md#360-footage-insta360).
+
 If nothing on a card has a known name, every video is used anyway, timed by its
 file date. Install [ExifTool](https://exiftool.org) to read GPS from many more
 cameras (set `BDC_EXIFTOOL` to its path if it isn't on `PATH`, or to `0` to

@@ -96,7 +96,7 @@ class Rechecker:
             try:
                 h = round(self.width * 9 / 16 / 2) * 2
                 f = fr.window(mo.source, centre - half, centre + half, self.frames,
-                              width=self.width, height=h)
+                              width=self.width, height=h, view=getattr(mo, "view", None))
                 if not f.images:
                     raise RuntimeError("no frames decoded")
                 gap = (f.times[-1] - f.times[0]) / max(len(f.times) - 1, 1)

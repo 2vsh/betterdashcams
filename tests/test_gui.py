@@ -372,3 +372,34 @@ def test_job_end_is_reported_and_layout_remembered(app):
     again.jobs_dock.show()
     again.close()
     QSettings().clear()
+
+
+def test_viewer_shows_360_clips_as_a_flat_view(app, tmp_path, monkeypatch):
+    pytest.importorskip("PySide6.QtMultimedia")
+    import shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    from test_spherical import make_insv
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.viewer import ViewerPage
+    monkeypatch.setenv("BDC_DECODE_CACHE", str(tmp_path / "cache" / "decode"))
+    cam = tmp_path / "card" / "DCIM" / "Camera01"
+    make_insv(cam / "VID_20230115_143022_00_001.insv", seconds=2)
+    make_insv(cam / "VID_20230115_143024_00_002.insv", seconds=2)
+    win = MainWindow()
+    win.ctx.set_card(str(tmp_path / "card"))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    page = next(p for p in win.pages if isinstance(p, ViewerPage))
+    win.nav.setCurrentRow(win.pages.index(page))
+    page.trip_box.setCurrentIndex(1)
+    page._trip_chosen()
+    assert wait(app, lambda: page.tl is not None and page.tl.view == "front", timeout=60)
+    assert page.view_box.isVisibleTo(page)
+    assert all(s.media.parent.name == "flat360" and ".front." in s.media.name
+               for s in page.tl.segments)
+    assert "360 footage, front view" in page.source_label.text()
+    page.view_box.setCurrentText("rear")
+    page._view_changed()
+    assert wait(app, lambda: page.tl.view == "rear", timeout=60)
+    assert all(".rear." in s.media.name for s in page.tl.segments)
+    win.close()
