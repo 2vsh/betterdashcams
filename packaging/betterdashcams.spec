@@ -64,11 +64,15 @@ else:
           "Run packaging/fetch_ffmpeg.py first.")
     ffmpeg_datas = []
 
+# Our licence and the third-party notices ship at the top of the bundle.
+notice_datas = [(str(ROOT / n), ".") for n in ("LICENSE", "THIRD_PARTY_NOTICES.md")
+                if (ROOT / n).exists()]
+
 a = Analysis(
     [str(HERE / "entry_gui.py"), str(HERE / "entry_cli.py")],
     pathex=[str(ROOT)],
     binaries=ffmpeg_bins + pip_bins,
-    datas=ffmpeg_datas + pip_datas,
+    datas=ffmpeg_datas + pip_datas + notice_datas,
     hiddenimports=hidden,
     excludes=EXCLUDES,
     noarchive=False,
