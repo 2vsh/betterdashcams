@@ -287,6 +287,11 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
                     log(f"{prefix} already in library (hash matches): {it.rel}")
                     continue
             if it.action == CONFLICT:
+                if _kept_conflict(lib.root, it.rel, it.size, it.clip.path):
+                    # Kept aside by an earlier import: don't save another copy each time.
+                    res.skipped += 1
+                    log(f"{prefix} {name}: card copy already kept in {CONFLICTS}/")
+                    continue
                 rel = "/".join((CONFLICTS, res.id, it.rel))
                 if lib.free_bytes() - it.size < plan.reserve:
                     raise ImportError_("library drive is full (reserve reached)")
@@ -383,16 +388,19 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
         res.bytes += size
         e = known_ids.get(clip_id(name))
         if e is None or not library.path(e.rel).exists():
+            # A name conflict with a hand-copied file has no library entry,
+            # only the card copy kept under Conflicts/<import id>/.
+            if _kept_conflict(library.root, card_rel(c, card), size, c.path):
+                res.verified += 1
+                log(f"[{i}/{n}] ok {name} (kept in {CONFLICTS}/)")
+                continue
             res.missing.append(name)
             log(f"[{i}/{n}] MISSING {name}")
             continue
         h = hash_file(c.path)
         if h != e.hash or size != e.size:
             # A name conflict's card copy is kept under Conflicts/<import id>/.
-            rel = card_rel(c, card)
-            saved = [p for p in (library.root / CONFLICTS).glob("*/" + rel)
-                     if p.stat().st_size == size]
-            if any(hash_file(p) == h for p in saved):
+            if _kept_conflict(library.root, card_rel(c, card), size, c.path, h):
                 res.verified += 1
                 log(f"[{i}/{n}] ok {name} (kept in {CONFLICTS}/)")
                 continue
@@ -444,6 +452,18 @@ def followup_commands(res: Result, *, combine: bool = True, transcribe: bool = T
 
 
 # ------------------------------------------------------------------ helpers
+def _kept_conflict(root: Path, rel: str, size: int, card_file: Path,
+                   card_hash: str | None = None) -> bool:
+    """True if an earlier import already kept this exact card file under
+    ``Conflicts/<import id>/<rel>``. Hashes the card file only when a
+    same-size candidate exists."""
+    saved = [p for p in (root / CONFLICTS).glob("*/" + rel) if p.stat().st_size == size]
+    if not saved:
+        return False
+    h = card_hash or hash_file(card_file)
+    return any(hash_file(p) == h for p in saved)
+
+
 def _mb(n: int) -> str:
     return f"{n / 1024 ** 2:.0f} MB"
 
