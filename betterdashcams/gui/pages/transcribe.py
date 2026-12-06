@@ -68,6 +68,7 @@ class TranscribePage(Page):
         self.run_btn = QPushButton("Transcribe card")
         self.run_btn.clicked.connect(self._run)
         self.engine_note = QLabel()
+        self.engine_note.setWordWrap(True)  # the 'not installed' note is long
         self.install_btn = QPushButton("Install transcription")
         self.install_btn.clicked.connect(self._install)
         run_row = QHBoxLayout()

@@ -100,7 +100,7 @@ class StatGrid(QFrame):
                 w.deleteLater()
         for i, (k, v) in enumerate(items):
             r, c = divmod(i, self.columns)
-            key = QLabel(f"{k}:")
+            key = QLabel(f"{k}:" if k else "")
             key.setStyleSheet("color: palette(placeholder-text);")
             val = QLabel(f"<b>{v}</b>")
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)

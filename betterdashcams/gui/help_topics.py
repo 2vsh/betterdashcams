@@ -40,7 +40,9 @@ TOPICS: list[Topic] = [
    when the card is plugged in.
 
 **Keys:** `Ctrl+1` … `Ctrl+9` switch pages, `F1` opens help for the page
-you are on. Hover over a button or table to see what it does.
+you are on, `Ctrl+J` hides or shows the Jobs panel. Hover over a button,
+table or page name to see what it does. The window remembers its size and
+where you dragged the dividers.
 
 The full guide, with screenshots and every command, is on
 [GitHub](https://github.com/2vsh/betterdashcams#readme).
@@ -314,6 +316,11 @@ the bottom as a separate `bdc …` process, so the window never freezes.
 * Each job shows progress, elapsed time and an ETA, and its full log,
   starting with the exact command so you can rerun it in a terminal.
 * Closing the window while jobs run asks before cancelling them.
+* When a job ends, the status bar says so: `✓ … done in 0:39`, or `✗ … failed`
+  with its last output line. A failed job is selected so its log is on screen.
+  The state column is green for done, red for failed.
+* `Ctrl+J`, or **Jobs** at the bottom right of the window, hides and shows the
+  panel. While it is hidden that button shows the running job and its progress.
 
 The window title shows the running job and its progress.
 """),
