@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Iterable
 
 from ..clips import Clip, sort_recording_order
@@ -56,6 +56,19 @@ class Trip:
         return f"{self.start:%Y-%m-%d_%H%M%S}"
 
 
+def _clock_sprang_forward(prev: Clip, clip: Clip, latest_end: datetime, max_gap: timedelta) -> bool:
+    """True if the gap before ``clip`` is the hour a clock change skipped
+    (daylight saving time starting), not a stop. Clock changes happen early on
+    a Sunday morning (01:00 -> 02:00 or 02:00 -> 03:00), and the camera's
+    counter only moves on by a clip or a photo or two across one."""
+    hour = timedelta(hours=1)
+    return (clip.start.weekday() == 6
+            and 0 <= clip.seq - prev.seq <= 3
+            and hour - timedelta(minutes=5) <= clip.start - latest_end <= hour + max_gap
+            and time(0, 50) <= latest_end.time() <= time(2, 10)
+            and time(1, 50) <= clip.start.time() <= time(3, 10))
+
+
 def group_trips(clips: Iterable[Clip], gap: float = DEFAULT_GAP_SECONDS) -> list[Trip]:
     clips = sort_recording_order(clips)
     trips: list[Trip] = []
@@ -71,6 +84,9 @@ def group_trips(clips: Iterable[Clip], gap: float = DEFAULT_GAP_SECONDS) -> list
             # min of real time, so round up.
             hours = math.ceil((prev.start - clip.start).total_seconds() / 3600)
             latest_end -= timedelta(hours=hours)
+        elif prev is not None and latest_end is not None and _clock_sprang_forward(
+                prev, clip, latest_end, max_gap):
+            latest_end += timedelta(hours=1)
         if current is None or clip.start - latest_end > max_gap or clip.kind != current.clips[0].kind:
             current = Trip(index=len(trips) + 1)
             trips.append(current)
