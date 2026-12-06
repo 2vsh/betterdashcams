@@ -605,6 +605,9 @@ PySide6 is not installed.
 
 ## License
 
+Betterdashcams itself has no open-source license yet: the code is public to
+read, but all rights are reserved, so please ask before reusing it.
+
 The packaged app bundles FFmpeg (GPL), Qt/PySide6 (LGPL) and other
 open-source pieces; the optional extras download open model weights. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each one's licence.
