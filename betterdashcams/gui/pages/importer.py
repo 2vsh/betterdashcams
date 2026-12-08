@@ -211,14 +211,17 @@ class ImportPage(Page):
         if self.polling:
             return
         self.polling = True
-        extra = [self.ctx.card] if self.ctx.card and Path(self.ctx.card).is_dir() else []
+        # The card folder is checked on the worker, with the same time limit as
+        # mounted volumes: a pulled card or dead network path can block a stat
+        # for a long time, which froze the window here every poll.
+        extra = [self.ctx.card] if self.ctx.card else []
         lib = self.lib()
 
         def find():
             mounted = volumes.find_cards()
             roots = {str(c.root) for c in mounted}
-            cards = mounted + [volumes.Volume(Path(e), Path(e).name or e) for e in extra
-                               if e not in roots and volumes.is_dashcam_card(e)]
+            more = [volumes.Volume(Path(e), Path(e).name or e) for e in extra if e not in roots]
+            cards = mounted + [v for v, ok in zip(more, volumes.check_cards(more)) if ok]
             # Never offer the library itself as a card.
             if lib is not None:
                 cards = [c for c in cards if c.root.resolve() != lib.root.resolve()]

@@ -15,11 +15,15 @@ class AudioError(RuntimeError):
 
 
 def has_audio(path: str) -> bool:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
-         "stream=codec_type", "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True,
-    )
+    from ..ffmpeg import PROBE_TIMEOUT_S
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+             "stream=codec_type", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=PROBE_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
     return "audio" in out.stdout
 
 

@@ -540,23 +540,47 @@ class ExportPage(Page):
         self._scale_preview()
 
     def _refresh_recent(self):
+        """List earlier exports. Runs every time the page is shown, and the
+        output folder can hold hundreds of sidecars (combined trips carry their
+        GPS), so the folder is read on a worker thread."""
         out = self._out_dir()
-        rows, paths = [], []
-        if out and Path(out).is_dir():
-            for side in sorted(Path(out).glob("*.json"), key=lambda p: p.stat().st_mtime,
-                               reverse=True)[:200]:
-                try:
-                    doc = json.loads(side.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(doc, dict) or doc.get("kind") not in ("clip", "reel"):
-                    continue
-                video = side.with_name(doc.get("video") or side.stem + ".mp4")
-                size = video.stat().st_size if video.exists() else 0
-                created = doc.get("created", "")
-                rows.append([(created.replace("T", " "), created), doc.get("kind"),
-                             (fmt_secs(doc.get("duration") or 0), doc.get("duration") or 0),
-                             len(doc.get("segments") or []), doc.get("overlay", ""),
-                             (human_size(size), size), video.name])
-                paths.append(str(video))
-        self.recent.set_rows(rows, paths)
+        self._recent_gen = getattr(self, "_recent_gen", 0) + 1
+        gen = self._recent_gen
+
+        def done(result):
+            if gen == self._recent_gen:
+                self.recent.set_rows(*result)
+
+        run_bg(lambda: _read_recent(out), done)
+
+
+def _read_recent(out: str | None) -> tuple[list, list]:
+    """(rows, video paths) of the newest exports in ``out`` (worker thread)."""
+    rows, paths = [], []
+    if not out or not Path(out).is_dir():
+        return rows, paths
+    sides = []
+    for side in Path(out).glob("*.json"):
+        try:
+            sides.append((side.stat().st_mtime, side))
+        except OSError:
+            continue
+    for _, side in sorted(sides, reverse=True)[:200]:
+        try:
+            doc = json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict) or doc.get("kind") not in ("clip", "reel"):
+            continue
+        video = side.with_name(doc.get("video") or side.stem + ".mp4")
+        try:
+            size = video.stat().st_size
+        except OSError:
+            size = 0
+        created = doc.get("created", "")
+        rows.append([(created.replace("T", " "), created), doc.get("kind"),
+                     (fmt_secs(doc.get("duration") or 0), doc.get("duration") or 0),
+                     len(doc.get("segments") or []), doc.get("overlay", ""),
+                     (human_size(size), size), video.name])
+        paths.append(str(video))
+    return rows, paths

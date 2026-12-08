@@ -308,4 +308,13 @@ def run(argv: list[str] | None = None) -> int:
                 win.nav.setCurrentRow(i)
             QTimer.singleShot(500, app.quit)
         QTimer.singleShot(500, visit_all)
-    return app.exec()
+    code = app.exec()
+    from PySide6.QtCore import QThreadPool
+    from .tasks import wait_for_workers
+    if not wait_for_workers(pools=win.findChildren(QThreadPool)):
+        # A background read is stuck (dead mount, failing card): settings are
+        # already saved, so leave now instead of hanging on the stuck thread.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code

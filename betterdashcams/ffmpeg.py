@@ -13,6 +13,12 @@ class FFmpegError(RuntimeError):
     pass
 
 
+# ffprobe reads only a file's header, normally in well under a second. A card
+# that is failing or a network share that went away can make it block forever,
+# which would freeze a job (or a GUI worker) with no way to tell why.
+PROBE_TIMEOUT_S = 60
+
+
 def require(tool: str = "ffmpeg") -> str:
     exe = shutil.which(tool)
     if not exe:
@@ -51,7 +57,12 @@ def probe(path: str | Path) -> Probe:
         "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,pix_fmt,sample_rate,channels",
         "-of", "json", str(path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise FFmpegError(f"ffprobe got no answer from {path} in {PROBE_TIMEOUT_S} s "
+                          "(card or drive not responding?)")
     if res.returncode != 0:
         raise FFmpegError(f"ffprobe failed on {path}: {res.stderr.strip()}")
     data = json.loads(res.stdout or "{}")

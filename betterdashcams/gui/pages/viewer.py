@@ -748,10 +748,7 @@ class ViewerPage(Page):
         fix = self.data.fix_at(t)
         speed = self.data.speed_at(t)
         nxt = next((m for m in self.visible if m.t > t + 0.5 and m.lane != "speech"), None)
-        driven = sum((v0 + v1) / 2 * (t1 - t0) / 3600
-                     for (t0, v0), (t1, v1) in zip(self.data.speed, self.data.speed[1:])
-                     if t1 <= t and 0 < t1 - t0 <= 2.0) if self.data.speed else 0.0
-        vmax = max((v for _, v in self.data.speed), default=None)
+        driven, vmax = self.data.driven_at(t), self.data.top_speed
         items = [
             ("Clock", f"{wall:%a %Y-%m-%d %H:%M:%S}" if wall else "unknown"),
             ("Trip time", f"{fmt_clock(t)} / {fmt_clock(tl.duration)}"),

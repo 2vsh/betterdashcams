@@ -29,6 +29,11 @@ MAX_AGE_S = 30 * 24 * 3600
 MAX_PARALLEL = 2
 MEMORY_TILES = 400
 RETRY_AFTER_S = 60.0  # after a failure, leave that tile alone for a while
+# A tile on screen is fetched again once it is MAX_AGE_S old, so one this much
+# older hasn't been looked at for months: deleted, so the disk cache can't grow
+# forever as you pan around.
+DELETE_AFTER_S = 3 * MAX_AGE_S
+FAILED_MAX = 2000  # remembered failures (memory bound)
 
 
 class TileCache(QObject):
@@ -50,6 +55,7 @@ class TileCache(QObject):
         self._nam: QNetworkAccessManager | None = None
         self.fetched = self.errors = 0
         self.last_error = ""
+        self._usage: list[int] | None = None  # [files, bytes] on disk, kept up to date
 
     @property
     def attribution(self) -> str:
@@ -120,8 +126,12 @@ class TileCache(QObject):
             if reply.error() == QNetworkReply.NoError and data and pm.loadFromData(data):
                 path = self.path_for(*key)
                 try:
+                    old = path.stat().st_size if path.is_file() else None
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
+                    if self._usage is not None:
+                        self._usage[0] += old is None
+                        self._usage[1] += len(data) - (old or 0)
                 except OSError:
                     pass
                 self._remember(key, pm)
@@ -129,19 +139,49 @@ class TileCache(QObject):
                 self.tile_ready.emit()
             else:
                 self.errors += 1
+                if len(self._failed) >= FAILED_MAX:
+                    now = time.monotonic()
+                    self._failed = {k: t for k, t in self._failed.items()
+                                    if now - t < RETRY_AFTER_S}
                 self._failed[key] = time.monotonic()
                 self.last_error = f"HTTP {status}" if status else reply.errorString()
                 self.status.emit(f"Map tiles: {self.last_error}")
         self._pump()
 
     def disk_usage(self) -> tuple[int, int]:
-        """(files, bytes) of tiles on disk."""
-        n = b = 0
-        if self.folder.is_dir():
-            for f in self.folder.rglob("*.png"):
-                n += 1
-                b += f.stat().st_size
-        return n, b
+        """(files, bytes) of tiles on disk. The folder is walked once (deleting
+        tiles unused for months on the way), then kept up to date as tiles
+        land, because the Map page asks on every filter change and a big
+        cache took seconds to walk on the UI thread."""
+        if self._usage is None:
+            self._usage = list(_walk(self.folder, time.time() - DELETE_AFTER_S))
+        return self._usage[0], self._usage[1]
+
+
+def _walk(folder: Path, delete_before: float) -> tuple[int, int]:
+    import os
+    n = b = 0
+    stack = [str(folder)]
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append(e.path)
+                    elif e.name.endswith(".png"):
+                        st = e.stat()
+                        if st.st_mtime < delete_before:
+                            os.remove(e.path)
+                            continue
+                        n += 1
+                        b += st.st_size
+                except OSError:
+                    continue
+    return n, b
 
 
 __all__ = ["SOURCES", "TileCache"]

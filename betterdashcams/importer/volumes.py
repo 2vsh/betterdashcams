@@ -222,7 +222,7 @@ def find_cards(extra_roots: list[str | os.PathLike] | None = None) -> list[Volum
         if key not in seen and key not in _hung:
             seen.add(key)
             uniq.append(v)
-    return [v for v, ok in zip(uniq, _check_all(uniq)) if ok]
+    return [v for v, ok in zip(uniq, check_cards(uniq)) if ok]
 
 
 # Volumes whose last check never returned (a dead network share, a failing
@@ -232,7 +232,11 @@ _hung: set[str] = set()
 _CHECK_TIMEOUT = 3.0
 
 
-def _check_all(vols: list[Volume]) -> list[bool]:
+def check_cards(vols: list[Volume]) -> list[bool]:
+    """``is_dashcam_card`` for each volume, at most ``_CHECK_TIMEOUT`` s in all;
+    one that doesn't answer in time counts as no card (and is skipped while
+    its check is still stuck)."""
+    skip = {i for i, v in enumerate(vols) if os.path.normcase(str(v.root)) in _hung}
     results: list[bool | None] = [None] * len(vols)
 
     def check(i: int, v: Volume, key: str) -> None:
@@ -243,6 +247,8 @@ def _check_all(vols: list[Volume]) -> list[bool]:
 
     threads = []
     for i, v in enumerate(vols):
+        if i in skip:  # its last check is still stuck: don't start another
+            continue
         key = os.path.normcase(str(v.root))
         _hung.add(key)
         t = threading.Thread(target=check, args=(i, v, key), daemon=True)

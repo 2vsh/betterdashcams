@@ -26,7 +26,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from .ffmpeg import require
+from .ffmpeg import PROBE_TIMEOUT_S, require
 from .library import clip_id
 
 RATE = 16000                 # Whisper's rate; the dashcam already records 16 kHz mono
@@ -181,9 +181,9 @@ def has_audio_stream(path: str | os.PathLike) -> bool:
     try:
         out = subprocess.run([require("ffprobe"), "-v", "error", "-select_streams", "a",
                               "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
-                             capture_output=True, text=True,
+                             capture_output=True, text=True, timeout=PROBE_TIMEOUT_S,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except Exception:
+    except Exception:  # includes TimeoutExpired: treat as no audio
         return False
     return "audio" in out.stdout
 

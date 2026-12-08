@@ -26,6 +26,7 @@ import json
 import math
 import os
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -101,6 +102,7 @@ def probe_layout(path: str | os.PathLike) -> Layout | None:
 
 
 _cache: dict[tuple[str, float, int], Layout | None] = {}
+_CACHE_MAX = 5000  # the GUI keeps this for days; one entry per clip looked at
 
 
 def layout(path: str | os.PathLike) -> Layout | None:
@@ -112,8 +114,10 @@ def layout(path: str | os.PathLike) -> Layout | None:
         return None
     key = (str(p), st.st_mtime, st.st_size)
     if key not in _cache:
+        if len(_cache) >= _CACHE_MAX:
+            _cache.clear()
         _cache[key] = probe_layout(p)
-    return _cache[key]
+    return _cache.get(key)
 
 
 def is_spherical(path: str | os.PathLike) -> bool:
@@ -192,6 +196,10 @@ def flat_proxy(path: str | os.PathLike, view: str, *, height: int = 720,
         return Path(path)
     dest = proxy_path(path, view)
     if dest.exists() and dest.stat().st_size > 0:
+        try:
+            os.utime(dest)  # recently used: trim_proxies keeps it
+        except OSError:
+            pass
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     width = int(round(height * 16 / 9 / 2)) * 2
@@ -204,14 +212,22 @@ def flat_proxy(path: str | os.PathLike, view: str, *, height: int = 720,
         cmd += ["-progress", "pipe:1", "-nostats"]
     cmd.append(str(tmp))
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE if progress else subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, text=True,
+                            stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+                            errors="replace",
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # Drain stderr on a thread while stdout is read: a damaged clip can print
+    # an error per frame, and once the pipe is full (4 KB on Windows) ffmpeg
+    # would wait for us while we wait for it, forever.
+    errs: list[str] = []
+    t = threading.Thread(target=lambda: errs.extend(proc.stderr), daemon=True)
+    t.start()
     if progress and proc.stdout:
         for line in proc.stdout:
             if line.startswith("out_time_us=") and line.strip()[12:].isdigit():
                 progress(int(line.strip()[12:]) / 1e6)
-    err = proc.stderr.read() if proc.stderr else ""
     proc.wait()
+    t.join(timeout=5)
+    err = "".join(errs[-50:])
     if proc.returncode != 0 or not tmp.exists():
         try:
             tmp.unlink()
@@ -220,4 +236,37 @@ def flat_proxy(path: str | os.PathLike, view: str, *, height: int = 720,
         raise FFmpegError(f"could not make the {view} view of {Path(path).name}: "
                           f"{err.strip().splitlines()[-1] if err.strip() else proc.returncode}")
     os.replace(tmp, dest)
+    trim_proxies()
     return dest
+
+
+DEFAULT_PROXY_LIMIT_MB = 20480
+
+
+def trim_proxies(limit_mb: float | None = None) -> None:
+    """Delete least recently used flat-view copies until the folder fits
+    ``limit_mb`` (env BDC_FLAT360_CACHE_MB, default 20 GB). Each is about
+    40 MB per minute of 360 footage, and nothing else ever removed them."""
+    if limit_mb is None:
+        try:
+            limit_mb = float(os.environ.get("BDC_FLAT360_CACHE_MB", DEFAULT_PROXY_LIMIT_MB))
+        except ValueError:
+            limit_mb = DEFAULT_PROXY_LIMIT_MB
+    files = []
+    for f in proxy_dir().glob("*.mp4"):
+        if f.name.endswith(".part.mp4"):  # being written
+            continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        files.append((st.st_mtime, st.st_size, f))
+    total = sum(size for _, size, _ in files)
+    for _, size, f in sorted(files):
+        if total <= limit_mb * 1024 * 1024:
+            break
+        try:
+            f.unlink()
+            total -= size
+        except OSError:
+            pass

@@ -67,6 +67,7 @@ class TripData:
     transcribed_clips: int = 0
     highlights_file: Path | None = None
     _ft: list[float] = field(default_factory=list, repr=False)
+    _speed_cache: tuple | None = field(default=None, repr=False, compare=False)
 
     def finish(self) -> "TripData":
         self.markers.sort(key=lambda m: (m.t, LANES.index(m.lane)))
@@ -85,21 +86,48 @@ class TripData:
                     best = self.fixes[j]
         return best
 
+    def _speed_index(self) -> tuple[list[float], list[float], float | None]:
+        """(sample times, km driven up to each, top speed), built once per speed
+        list: the viewer asks 25 times a second while playing, and summing a
+        long trip's samples each time kept a core busy."""
+        c = self._speed_cache
+        if c is None or c[0] is not self.speed:
+            times, cum, total = [], [], 0.0
+            prev = None
+            for t1, v1 in self.speed:
+                if prev is not None and 0 < t1 - prev[0] <= 2.0:
+                    total += (prev[1] + v1) / 2 * (t1 - prev[0]) / 3600
+                times.append(t1)
+                cum.append(total)
+                prev = (t1, v1)
+            top = max((v for _, v in self.speed), default=None)
+            c = self._speed_cache = (self.speed, times, cum, top)
+        return c[1], c[2], c[3]
+
     def speed_at(self, t: float) -> float | None:
         if not self.speed:
             return None
-        i = bisect.bisect_right([s[0] for s in self.speed], t) - 1
+        times = self._speed_index()[0]
+        i = bisect.bisect_right(times, t) - 1
         if i >= 0 and t - self.speed[i][0] <= 1.5:
             return self.speed[i][1]
         return None
 
+    def driven_at(self, t: float) -> float:
+        """km driven from the start of the trip up to ``t``."""
+        if not self.speed:
+            return 0.0
+        times, cum, _ = self._speed_index()
+        i = bisect.bisect_right(times, t)
+        return cum[i - 1] if i else 0.0
+
+    @property
+    def top_speed(self) -> float | None:
+        return self._speed_index()[2] if self.speed else None
+
     @property
     def distance_km(self) -> float:
-        d = 0.0
-        for (t0, v0), (t1, v1) in zip(self.speed, self.speed[1:]):
-            if 0 < t1 - t0 <= 2.0:
-                d += (v0 + v1) / 2 * (t1 - t0) / 3600
-        return d
+        return self._speed_index()[1][-1] if self.speed else 0.0
 
     def lane_counts(self) -> dict[str, int]:
         out = {k: 0 for k in LANES}
