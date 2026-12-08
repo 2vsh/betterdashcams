@@ -24,7 +24,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Iterable, Protocol
+from typing import Callable, Iterable, Iterator, Protocol
 
 from ..clips import DEFAULT_CLIP_SECONDS, Clip, filter_clips
 from ..combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
@@ -171,9 +171,11 @@ class CachedGpsReader:
         with self._lock:
             hit = self.clips.get(key) if key else None
         if hit is not None and hit.get("brake_g") == brake_g:
-            self.hits += 1
+            with self._lock:
+                self.hits += 1
             return hit
-        self.misses += 1
+        with self._lock:  # get() runs on several threads at once (build_routes)
+            self.misses += 1
         try:
             track = gps.read_track(clip.path)
         except (OSError, ValueError, struct.error):
@@ -215,6 +217,7 @@ class LibraryGpsSource:
         self.fallback = fallback or CachedGpsReader()
         self._clips: dict | None = None
         self._points: dict | None = None
+        self._lock = threading.Lock()  # get() runs on several threads (build_routes)
         self.hits = 0
 
     @property
@@ -222,25 +225,27 @@ class LibraryGpsSource:
         return getattr(self.fallback, "misses", 0)
 
     def _known(self) -> dict:
-        if self._clips is None:
-            try:
-                self._clips = {c.id: c for c in self.lib.clips()}
-            except Exception:  # a broken or locked database must not break the map
-                self._clips = {}
-        return self._clips
+        with self._lock:
+            if self._clips is None:
+                try:
+                    self._clips = {c.id: c for c in self.lib.clips()}
+                except Exception:  # a broken or locked database must not break the map
+                    self._clips = {}
+            return self._clips
 
     def get(self, clip: Clip, brake_g: float = 0.35) -> dict:
         from ..library import clip_id
         lc = self._known().get(clip_id(clip.path.name))
         if lc is None or lc.gps_points is None:
             return self.fallback.get(clip, brake_g)
-        self.hits += 1
-        if self._points is None:
-            # All GPS in one query: one query per clip took ~0.5 s per 1,000 clips.
-            try:
-                self._points = self.lib.gps_many()
-            except Exception:
-                self._points = {}
+        with self._lock:
+            self.hits += 1
+            if self._points is None:
+                # All GPS in one query: one query per clip took ~0.5 s per 1,000 clips.
+                try:
+                    self._points = self.lib.gps_many()
+                except Exception:
+                    self._points = {}
         pts = self._points.get(lc.id, []) if lc.gps_points else []
         dur = lc.duration or clip.duration or DEFAULT_CLIP_SECONDS
         fixes = [[int(round(p.t)), p.lat, p.lon, p.speed_kmh] for p in pts]
@@ -277,6 +282,7 @@ def build_routes(
     progress: ProgressFn | None = None,
     first: Callable[[Trip], bool] | None = None,
     on_route: Callable[[TripRoute], None] | None = None,
+    workers: int | None = None,
 ) -> list[TripRoute]:
     """One TripRoute per trip and camera (front camera preferred, so each trip
     is drawn once). ``highlights`` are ``highlights.json`` files or folders
@@ -290,7 +296,9 @@ def build_routes(
     asked again before every trip, so a caller can change what it wants while
     the read runs (the Map: the date range and kinds on screen).
     ``on_route(route)``: each trip as soon as its GPS is read (before highlight
-    pins are added), so a caller can draw partial results."""
+    pins are added), so a caller can draw partial results.
+    ``workers``: clips read at once (default ``read_workers()``); results are
+    used in the same order as a one-at-a-time read, so routes are identical."""
     source = source or CachedGpsReader()
     report = progress or (lambda *_: None)
     videos = filter_clips([c for c in clips if not c.is_photo], kinds=tuple(kinds))
@@ -298,9 +306,11 @@ def build_routes(
     total = len(videos)
     routes: list[TripRoute] = []
     by_stem: dict[str, tuple[TripRoute, int]] = {}
+    reader = _Prefetch(source, read_workers() if workers is None else workers)
     try:
-        _read_routes(trips, total, routes, by_stem, source, brake_g, report, first, on_route)
+        _read_routes(trips, total, routes, by_stem, reader, brake_g, report, first, on_route)
     finally:
+        reader.close()
         source.save()
     routes.sort(key=lambda r: r.index)
     return _finish_routes(routes, by_stem, highlights, extra_markers)
@@ -309,23 +319,97 @@ def build_routes(
 SAVE_EVERY = 50  # clips read between GPS cache saves
 
 
+def read_workers() -> int:
+    """Clips whose GPS is read at once: BDC_GPS_READERS, else up to 6.
+    A clip's GPS is ~60 small reads spread over the file, so the time goes to
+    waiting on the card or drive; a few reads in flight hide that wait."""
+    from ..parallel import workers
+    return workers("BDC_GPS_READERS", 6, cap=8)
+
+
+def _route_cam(trip) -> str:
+    cams = trip.cameras
+    return "F" if "F" in cams else cams[0]
+
+
+def _route_clips(trip) -> list[Clip]:
+    return trip.clips_for(_route_cam(trip))
+
+
+class _Prefetch:
+    """Reads the next clips' GPS on a few threads while the current trip is
+    built. Which trips come next can change mid-read (``first``), so reads
+    are keyed by clip and whatever was read ahead is used when its trip
+    comes up. At most ``2 * n`` reads are queued or running."""
+
+    def __init__(self, source, n: int):
+        self.source, self.n = source, n
+        self._futures: dict[int, object] = {}
+        self._pool = None
+        if n > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="bdc-gps")
+
+    def ahead(self, clips: Iterable[Clip]) -> None:
+        """Start reading these (in order) until the read-ahead is full."""
+        if self._pool is None:
+            return
+        for c in clips:
+            if len(self._futures) >= 2 * self.n:
+                return
+            if id(c) not in self._futures:
+                self._futures[id(c)] = self._pool.submit(self.source.get, c)
+
+    def get(self, clip: Clip) -> dict:
+        fut = self._futures.pop(id(clip), None)
+        return fut.result() if fut is not None else self.source.get(clip)
+
+    def save(self) -> None:
+        self.source.save()
+
+    def close(self) -> None:
+        if self._pool is not None:
+            # Cancel/finish: drop queued reads, don't wait for running ones
+            # (one stuck on a pulled card must not hang the job).
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._futures.clear()
+
+
+def _upcoming(pending, first, current, limit: int) -> Iterator[Clip]:
+    """Clips in the order they'd be read next: this trip's, then wanted
+    trips', then the rest (stops looking after ``limit`` clips)."""
+    seen = 0
+    yield from current
+    seen += len(current)
+    for want in ((True, False) if first else (None,)):
+        for t in pending:
+            if seen >= limit:
+                return
+            if want is None or bool(first(t)) == want:
+                cl = _route_clips(t)
+                seen += len(cl)
+                yield from cl
+
+
 def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=None,
                  on_route=None) -> None:
     done = 0
     since_save = 0
     pending = list(trips)
+    prefetch = isinstance(source, _Prefetch) and source.n > 1
     while pending:
         i = next((k for k, t in enumerate(pending) if first(t)), 0) if first else 0
         trip = pending.pop(i)
-        cams = trip.cameras
-        cam = "F" if "F" in cams else cams[0]
+        cam = _route_cam(trip)
         tclips = trip.clips_for(cam)
         done += len(trip.clips) - len(tclips)
         route = TripRoute(trip.index, cam, trip.kind, [], [], [])
         offset = 0.0
-        for c in tclips:
+        for k, c in enumerate(tclips):
             done += 1
             report(done, total, f"Reading GPS: {done:,} / {total:,} clips ({c.path.name})")
+            if prefetch:
+                source.ahead(_upcoming(pending, first, tclips[k:], 4 * source.n))
             entry = source.get(c)  # its per-clip "brake" is unused: see below
             since_save += 1
             if since_save >= SAVE_EVERY:

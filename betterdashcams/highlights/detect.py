@@ -159,12 +159,33 @@ def group_moments(timed: Iterable[TimedEvent], merge_s: float) -> list[Moment]:
     return moments
 
 
+def workers() -> int:
+    """Clips analysed at once: BDC_HIGHLIGHT_WORKERS, else up to 4. Each one
+    is mostly an ffmpeg audio decode reading the whole clip, so more than a
+    few just queue up on the disk."""
+    from ..parallel import workers as _w
+    return _w("BDC_HIGHLIGHT_WORKERS", 4, cap=8)
+
+
 def find_moments(clips: list, s: Settings, cache_dir: Path | None = None,
-                 progress: Callable[[int, int, object], None] | None = None) -> list[Moment]:
+                 progress: Callable[[int, int, object], None] | None = None,
+                 n_workers: int | None = None) -> list[Moment]:
+    """Detect events in every clip (a few clips at a time) and merge them into
+    moments. ``progress(i, n, clip)`` is called in clip order, from this thread,
+    before each clip's events are taken; it may raise to cancel."""
+    from ..parallel import ordered
     timed: list[TimedEvent] = []
-    for i, clip in enumerate(clips):
-        if progress:
-            progress(i, len(clips), clip)
-        for ev in clip_events(clip, s, cache_dir):
-            timed.append(TimedEvent(clip, ev))
+    n = len(clips)
+    run = ordered(lambda c: clip_events(c, s, cache_dir), clips,
+                  workers() if n_workers is None else n_workers, "bdc-highlights")
+    try:
+        for i, (clip, events, err) in enumerate(run):
+            if progress:
+                progress(i, n, clip)
+            if err is not None:
+                raise err
+            for ev in events:
+                timed.append(TimedEvent(clip, ev))
+    finally:
+        run.close()
     return group_moments(timed, s.merge_s)

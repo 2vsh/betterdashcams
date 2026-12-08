@@ -178,8 +178,7 @@ def cmd_index(args) -> int:
     if lib is None:
         return 2
     clips = lib.clips() if args.all else lib.unindexed()
-    for i, c in enumerate(clips, 1):
-        c = lib.index_clip(c.id)
+    for i, c in enumerate(lib.index_many(clips), 1):
         print(f"[{i}/{len(clips)}] {c.name}: {c.gps_points} GPS points, "
               f"{c.duration if c.duration is not None else '?'} s", flush=True)
     print(f"Indexed {len(clips)} clip(s) in {lib.root}")

@@ -318,27 +318,36 @@ class Library:
         c = self.get(cid)
         if c is None or c.is_photo:
             return c
-        duration, offset = c.duration, c.utc_offset_hours
-        if duration is None:
-            duration = clip_duration(c.path)
-        points = []
+        return self.store_index(c, read_index(c))
+
+    def index_many(self, clips: list[LibClip], workers: int | None = None
+                   ) -> Iterator[LibClip]:
+        """``index_clip`` for many clips: the files are read on a few threads
+        (``index_workers()``), the results written here, in order, by this
+        thread only (one SQLite writer). Yields each clip as it's stored."""
+        from .parallel import ordered
+        todo = [c for c in clips if not c.is_photo]
+        run = ordered(read_index, todo, index_workers() if workers is None else workers,
+                      "bdc-index")
         try:
-            from .highlights.gps import camera_utc_offset, read_track
-            track = read_track(c.path)
-            for fx in track:
-                if fx.valid and fx.lat is not None and fx.lon is not None:
-                    points.append((cid, float(fx.index), fx.utc.isoformat() if fx.utc else None,
-                                   fx.lat, fx.lon, fx.speed_kmh, fx.bearing))
-            off = camera_utc_offset(track, c.start) if track else None
-            offset = off.total_seconds() / 3600 if off is not None else offset
-        except Exception:
-            pass
+            for c, data, err in run:
+                if err is not None:
+                    raise err
+                yield self.store_index(c, data)
+        finally:
+            run.close()
+
+    def store_index(self, c: LibClip, data: tuple) -> LibClip:
+        """Write what ``read_index`` read (the only part that touches the db)."""
+        duration, offset, points = data
+        cid = c.id
+        rows = [(cid, *p) for p in points]
         with self.db() as con:
             con.execute("DELETE FROM gps WHERE clip_id=?", (cid,))
-            con.executemany("INSERT OR REPLACE INTO gps VALUES (?,?,?,?,?,?,?)", points)
+            con.executemany("INSERT OR REPLACE INTO gps VALUES (?,?,?,?,?,?,?)", rows)
             con.execute("UPDATE clips SET duration=?, utc_offset_hours=?, gps_points=? WHERE id=?",
-                        (duration, offset, len(points), cid))
-        c.duration, c.utc_offset_hours, c.gps_points = duration, offset, len(points)
+                        (duration, offset, len(rows), cid))
+        c.duration, c.utc_offset_hours, c.gps_points = duration, offset, len(rows)
         return c
 
     def unindexed(self) -> list[LibClip]:
@@ -436,6 +445,33 @@ class Library:
         with self.db() as con:
             rows = con.execute("SELECT data FROM history ORDER BY n").fetchall()
         return [json.loads(r["data"]) for r in rows]
+
+
+def index_workers() -> int:
+    """Library clips whose GPS is read at once: BDC_GPS_READERS, else up to 6."""
+    from .parallel import workers
+    return workers("BDC_GPS_READERS", 6, cap=8)
+
+
+def read_index(c: LibClip) -> tuple[float | None, float | None, list[tuple]]:
+    """(duration, UTC offset hours, GPS rows without clip id) from the file.
+    Only reads the file, never the database, so it can run on any thread."""
+    duration, offset = c.duration, c.utc_offset_hours
+    if duration is None:
+        duration = clip_duration(c.path)
+    points = []
+    try:
+        from .highlights.gps import camera_utc_offset, read_track
+        track = read_track(c.path)
+        for fx in track:
+            if fx.valid and fx.lat is not None and fx.lon is not None:
+                points.append((float(fx.index), fx.utc.isoformat() if fx.utc else None,
+                               fx.lat, fx.lon, fx.speed_kmh, fx.bearing))
+        off = camera_utc_offset(track, c.start) if track else None
+        offset = off.total_seconds() / 3600 if off is not None else offset
+    except Exception:
+        pass
+    return duration, offset, points
 
 
 def clip_duration(path: str | os.PathLike) -> float | None:

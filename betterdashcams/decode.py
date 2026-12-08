@@ -177,7 +177,32 @@ def _mark_no_audio(path: Path) -> None:
         pass
 
 
+def _mp4_has_audio(path: str | os.PathLike) -> bool | None:
+    """True/False from the MP4 header (a ``soun`` track), None if the file
+    isn't an MP4/MOV we can read. Reads a few hundred bytes, no subprocess."""
+    import struct
+
+    from .cameras.mp4 import atoms, find, read_box
+    try:
+        with open(path, "rb") as f:
+            moov = False
+            for off, hl, size in find(f, [b"moov"]):
+                moov = True
+                for toff, thl, tsize in find(f, [b"trak", b"mdia"], off + hl, off + size):
+                    for k, o, h, s in atoms(f, toff + thl, toff + tsize):
+                        if k == b"hdlr" and read_box(f, o, h, s, 64)[8:12] == b"soun":
+                            return True
+            return False if moov else None
+    except (OSError, ValueError, IndexError, struct.error):
+        return None
+
+
 def has_audio_stream(path: str | os.PathLike) -> bool:
+    """Does the clip have an audio track? From the MP4 header when possible
+    (about 0.1 ms), else ffprobe (tens of ms per clip)."""
+    quick = _mp4_has_audio(path)
+    if quick is not None:
+        return quick
     try:
         out = subprocess.run([require("ffprobe"), "-v", "error", "-select_streams", "a",
                               "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],

@@ -19,14 +19,16 @@ import hashlib
 import os
 import shutil
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 from ..cameras.profiles import SIDECAR_EXTS, sidecars
 from ..clips import Clip, find_dcim, parse_name, scan_card
-from ..library import CONFLICTS, Library, clip_id
+from ..library import CONFLICTS, Library, clip_id, read_index
 
 HASH_NAME = "blake2b"
 CHUNK = 4 * 1024 * 1024
@@ -67,33 +69,128 @@ def copy_verified(src: Path, dst: Path, progress: Callable[[int], None] | None =
     """Copy ``src`` to ``dst`` through a ``.part`` file, hashing the bytes read
     from ``src``. Then read ``dst`` back and compare. Returns the hash.
     Raises OSError / ValueError and leaves no partial file on failure."""
+    tmp, digest = copy_part(src, dst, progress)
+    finish_copy(src, dst, tmp, digest)
+    return digest
+
+
+def _part(dst: Path) -> Path:
+    return dst.with_name(dst.name + ".part")
+
+
+def copy_part(src: Path, dst: Path, progress: Callable[[int], None] | None = None
+              ) -> tuple[Path, str]:
+    """First half of ``copy_verified``: copy to ``<dst>.part`` (flushed to disk)
+    and return it with the hash of the bytes read from ``src``.
+
+    The card is read (and hashed) on a helper thread while this thread writes
+    the previous chunk, so reading the card and writing the library drive
+    overlap instead of taking turns. Reads stay strictly sequential: one
+    reader, one file, so the card sees the same access pattern as before."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + ".part")
-    h = hashlib.blake2b(digest_size=32)
+    tmp = _part(dst)
     try:
         with open(src, "rb") as fi, open(tmp, "wb") as fo:
-            while chunk := fi.read(CHUNK):
-                h.update(chunk)
-                fo.write(chunk)
-                if progress:
-                    progress(len(chunk))
+            digest = _pipe(fi, fo, progress)
             fo.flush()
             os.fsync(fo.fileno())
-        digest = h.hexdigest()
         if tmp.stat().st_size != src.stat().st_size:
             raise ValueError(f"size changed while copying {src.name}")
+        return tmp, digest
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
+def finish_copy(src: Path, dst: Path, tmp: Path, digest: str) -> None:
+    """Second half: read the ``.part`` back, compare, and move it into place.
+    Touches only the library drive (plus a stat of ``src``), so it can run
+    while the next file is being read off the card."""
+    try:
         back = hash_file(tmp)
         if back != digest:
             raise ValueError(f"copy of {src.name} does not match the card (read-back hash differs)")
         shutil.copystat(src, tmp)  # keep the camera's file times
         os.replace(tmp, dst)
-        return digest
     except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+        _unlink(tmp)
         raise
+
+
+def _unlink(p: Path) -> None:
+    try:
+        p.unlink()
+    except OSError:
+        pass
+
+
+PIPE_DEPTH = 4  # chunks read ahead of the writer (4 x 4 MB)
+
+
+def _pipe(fi, fo, progress) -> str:
+    """Copy fi -> fo with reading+hashing on a thread; returns the hash."""
+    import queue
+    import threading
+    h = hashlib.blake2b(digest_size=32)
+    q: queue.Queue = queue.Queue(maxsize=PIPE_DEPTH)
+    stop = threading.Event()
+    err: list[BaseException] = []
+
+    def reader():
+        try:
+            while not stop.is_set():
+                chunk = fi.read(CHUNK)
+                if not chunk:
+                    break
+                h.update(chunk)  # hashlib drops the GIL for big buffers
+                while not stop.is_set():
+                    try:
+                        q.put(chunk, timeout=0.2)
+                        break
+                    except queue.Full:
+                        pass
+        except BaseException as e:  # noqa: BLE001 - re-raised by the writer
+            err.append(e)
+        finally:
+            while not stop.is_set():
+                try:
+                    q.put(None, timeout=0.2)
+                    break
+                except queue.Full:
+                    pass
+
+    t = threading.Thread(target=reader, name="bdc-card-read", daemon=True)
+    t.start()
+    try:
+        while True:
+            chunk = q.get()
+            if chunk is None:
+                break
+            fo.write(chunk)
+            if progress:
+                progress(len(chunk))
+    finally:
+        stop.set()
+        t.join(timeout=5)
+    if err:
+        raise err[0]
+    return h.hexdigest()
+
+
+def pipeline_on() -> bool:
+    return os.environ.get("BDC_IMPORT_PIPELINE", "1").strip() not in ("0", "no", "off", "false")
+
+
+def _finish_new(src: Path, dst: Path, tmp: Path, digest: str, clip: Clip):
+    """Check stage of a new file (helper thread): verify + rename, copy its
+    sidecar files, then read duration and GPS from the library copy. Returns ``read_index`` data, or
+    None for a photo. Never touches the database."""
+    finish_copy(src, dst, tmp, digest)
+    copy_sidecars(src, dst)  # small; some cameras keep the GPS in them
+    if clip.is_photo:
+        return None
+    return read_index(SimpleNamespace(duration=None, utc_offset_hours=None, path=dst,
+                                      start=clip.start))
 
 
 def card_rel(clip: Clip, card_root: Path) -> str:
@@ -133,6 +230,7 @@ class Item:
     size: int
     action: str
     note: str = ""
+    digest: str = ""  # hash of the bytes read from the card, once copied
 
 
 @dataclass
@@ -253,10 +351,46 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
     done_bytes = 0
     new_starts: list[datetime] = []
     dates: set[str] = set()
+    # New files go through two stages: copy card -> library (.part), then
+    # read the copy back, compare, rename and read its GPS. The second stage
+    # of one file runs on a helper thread while the next file is copied, so
+    # the card is read without pauses. Only this thread writes the database
+    # and the log, always in card order (``settle`` is called before anything
+    # else is logged). BDC_IMPORT_PIPELINE=0 turns the overlap off.
+    pool = ThreadPoolExecutor(1, thread_name_prefix="bdc-verify") if pipeline_on() else None
+    pending: list = []  # at most one: (prefix, item, future, rate text)
+
+    def settle() -> None:
+        nonlocal done_bytes
+        if not pending:
+            return
+        prefix, it, fut, rate = pending.pop()
+        try:
+            index = fut.result()
+            cid = lib.record(it.clip, it.rel, it.size, it.digest, card_id)
+        except (OSError, ValueError) as e:
+            res.errors.append(f"{it.clip.path.name}: {e}")
+            log(f"{prefix} FAILED {it.clip.path.name}: {e}")
+            return
+        done_bytes += it.size
+        res.copied += 1
+        res.copied_bytes += it.size
+        if it.clip.is_photo:
+            res.new_photos += 1
+        else:
+            res.new_videos.append(str(lib.path(it.rel)))
+            new_starts.append(it.clip.start)
+            lib.store_index(SimpleNamespace(id=cid), index)  # duration + GPS
+            dates.add(it.clip.start.date().isoformat())
+        pct = f"{done_bytes / total_bytes:.0%}" if total_bytes else ""
+        log(f"{prefix} copied {it.rel} ({_mb(it.size)}, {rate}, verified) {pct}")
+
     for i, it in enumerate(work, 1):
         name = it.clip.path.name
         prefix = f"[{i}/{n}]"
         try:
+            if it.action != NEW:
+                settle()
             if it.action == MOVE:
                 e = lib.get(name)
                 src = lib.path(e.rel)
@@ -304,31 +438,39 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
                     f" ({_rate(it.size, t1)})")
                 continue
             # NEW
-            if lib.free_bytes() - it.size < plan.reserve:
+            # The copy waiting for its check still counts as used space.
+            waiting = sum(p[1].size for p in pending)
+            if lib.free_bytes() - waiting - it.size < plan.reserve:
                 raise ImportError_("library drive is full (reserve reached)")
             t1 = time.monotonic()
-            digest = copy_verified(it.clip.path, lib.path(it.rel))
-            copy_sidecars(it.clip.path, lib.path(it.rel))
-            cid = lib.record(it.clip, it.rel, it.size, digest, card_id)
-            done_bytes += it.size
-            res.copied += 1
-            res.copied_bytes += it.size
-            if it.clip.is_photo:
-                res.new_photos += 1
+            src, dst = it.clip.path, lib.path(it.rel)
+            tmp, it.digest = copy_part(src, dst)
+            rate = _rate(it.size, t1)
+            settle()  # the previous file's check ran while this one copied
+            job = (_finish_new, src, dst, tmp, it.digest, it.clip)
+            if pool is not None:
+                fut = pool.submit(*job)
             else:
-                res.new_videos.append(str(lib.path(it.rel)))
-                new_starts.append(it.clip.start)
-                lib.index_clip(cid)  # duration + GPS into the library store
-                dates.add(it.clip.start.date().isoformat())
-            pct = f"{done_bytes / total_bytes:.0%}" if total_bytes else ""
-            log(f"{prefix} copied {it.rel} ({_mb(it.size)}, {_rate(it.size, t1)}, verified) {pct}")
+                fut = Future()
+                try:
+                    fut.set_result(job[0](*job[1:]))
+                except BaseException as e:  # noqa: BLE001 - raised again by settle
+                    fut.set_exception(e)
+            pending.append((prefix, it, fut, rate))
         except ImportError_ as e:
+            settle()
             res.errors.append(str(e))
             log(f"{prefix} STOPPED: {e}")
             break
         except (OSError, ValueError) as e:
+            settle()
             res.errors.append(f"{name}: {e}")
             log(f"{prefix} FAILED {name}: {e}")
+    try:
+        settle()
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
     if new_starts:
         res.first_new = min(new_starts).isoformat(timespec="seconds")
         res.last_new = max(new_starts).isoformat(timespec="seconds")
@@ -381,6 +523,20 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
                 res.unknown.append(str(p.relative_to(card)))
     n = len(clips)
     known_ids = library.by_id()
+    deep_pool = ThreadPoolExecutor(1, thread_name_prefix="bdc-deep") if deep else None
+    try:
+        _check_clips(clips, card, library, res, known_ids, deep_pool, log)
+    finally:
+        if deep_pool is not None:
+            deep_pool.shutdown(wait=True)
+    rec = asdict(res)
+    rec["safe"] = res.safe
+    library.add_history({"type": "check", **rec})
+    return res
+
+
+def _check_clips(clips, card, library, res, known_ids, deep_pool, log) -> None:
+    n = len(clips)
     for i, c in enumerate(clips, 1):
         name = c.path.name
         size = c.path.stat().st_size
@@ -397,6 +553,9 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
             res.missing.append(name)
             log(f"[{i}/{n}] MISSING {name}")
             continue
+        # Deep: the library copy is hashed on a helper thread while the card
+        # copy is hashed here (two different drives, so they overlap).
+        lib_hash = deep_pool.submit(hash_file, library.path(e.rel)) if deep_pool else None
         h = hash_file(c.path)
         if h != e.hash or size != e.size:
             # A name conflict's card copy is kept under Conflicts/<import id>/.
@@ -407,7 +566,7 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
             res.mismatched.append(name)
             log(f"[{i}/{n}] DIFFERENT {name}: card and library copy don't match")
             continue
-        if deep and hash_file(library.path(e.rel)) != e.hash:
+        if lib_hash is not None and lib_hash.result() != e.hash:
             res.mismatched.append(name)
             log(f"[{i}/{n}] LIBRARY COPY DAMAGED {e.rel}")
             continue
@@ -420,10 +579,6 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
             continue
         res.verified += 1
         log(f"[{i}/{n}] ok {name}")
-    rec = asdict(res)
-    rec["safe"] = res.safe
-    library.add_history({"type": "check", **rec})
-    return res
 
 
 # ------------------------------------------------------------------ follow-up jobs
