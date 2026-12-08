@@ -281,3 +281,121 @@ def test_gui_search_page_empty_index(tmp_path, monkeypatch):
     page._index_card()
     assert "Pick the card" in page.status.text()
     QSettings().clear()
+
+
+# ------------------------------------------------------------------ faster decoding
+def _clip(path, gop, secs=6, rate=10):
+    """Colour changes each second; ``gop`` frames between keyframes."""
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    f"testsrc2=size=320x180:rate={rate}:d={secs}", "-c:v", "libx264",
+                    "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0", "-bf", "0",
+                    "-pix_fmt", "yuv420p", str(path)], check=True)
+
+
+@needs_ffmpeg
+def test_keyframe_plan_from_mp4_index(tmp_path):
+    half, whole = tmp_path / "half.mp4", tmp_path / "whole.mp4"
+    _clip(half, 5)    # keyframe every 0.5 s, like the Viofo
+    _clip(whole, 10)  # every second
+    assert frames.keyframe_plan(half, 1.0) == (0, 10, 2)
+    assert frames.keyframe_plan(whole, 1.0) == (0, 10, 1)
+    assert frames.keyframe_plan(whole, 0.3) is None  # sparser than asked
+    bframes = tmp_path / "b.mp4"
+    _video(bframes, ["red", "blue"])  # x264 default: B-frames -> keep the old path
+    assert frames._video_track(bframes).reordered
+    assert not frames._video_track(half).reordered
+    (tmp_path / "x.mp4").write_bytes(b"not a video")
+    assert frames.keyframe_plan(tmp_path / "x.mp4", 1.0) is None
+
+
+@needs_ffmpeg
+def test_dropping_extra_keyframes_gives_the_same_frames(tmp_path, monkeypatch):
+    p = tmp_path / "half.mp4"
+    _clip(p, 5)
+    calls = []
+    real = frames._run_pipe
+    monkeypatch.setattr(frames, "_run_pipe", lambda *a, **k: calls.append(1) or real(*a, **k))
+    fast = frames.sample(p, 1.0, hwaccel="none")
+    assert calls, "packet-dropping path not used"
+    monkeypatch.setitem(frames._pipe_ok, frames.require("ffmpeg"), False)
+    plain = frames.sample(p, 1.0, hwaccel="none")
+    assert fast.mode == plain.mode == "keyframes"
+    assert fast.times == plain.times == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    assert all((a == b).all() for a, b in zip(fast.images, plain.images))
+
+
+@needs_ffmpeg
+def test_audio_still_saved_through_the_fast_path(tmp_path):
+    from betterdashcams import decode
+    p = tmp_path / "2026_1204_125413_034200F.MP4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=10:d=4", "-f", "lavfi", "-i",
+                    "sine=frequency=440:sample_rate=16000:d=4", "-c:v", "libx264", "-g", "5", "-bf", "0",
+                    "-c:a", "aac", "-shortest", str(p)], check=True)
+    f = decode.frames(p, 1.0, hwaccel="none")
+    assert len(f.times) == 4
+    pcm, err = decode.audio(p)
+    assert not err and len(pcm) > 16000 * 2 * 3
+
+
+@needs_ffmpeg
+def test_broken_hardware_decoder_falls_back_to_software(tmp_path, monkeypatch):
+    p = tmp_path / "a.mp4"
+    _clip(p, 5, secs=3)
+    monkeypatch.setattr(frames, "_hw_bad", set())
+    f = frames.sample(p, 1.0, hwaccel="no-such-decoder")
+    assert len(f.times) == 3 and "no-such-decoder" in frames._hw_bad
+    monkeypatch.setenv("BDC_HWACCEL", "no-such-decoder")
+    assert frames.hw_method(p) is None  # remembered as broken
+    monkeypatch.setenv("BDC_HWACCEL", "none")
+    assert frames.hw_method(p) is None
+
+
+@needs_ffmpeg
+def test_auto_hwaccel_probe_is_cached(tmp_path, monkeypatch):
+    p = tmp_path / "a.mp4"
+    _clip(p, 10, secs=2)
+    monkeypatch.setenv("BDC_HWACCEL", "auto")
+    monkeypatch.setattr(frames, "_hw_cache", {})
+    probes = []
+    monkeypatch.setattr(frames, "_hw_works", lambda ff, m, path: probes.append(m) or False)
+    assert frames.hw_method(p) is None and frames.hw_method(p) is None
+    assert len(probes) == len(set(probes))  # each method probed once
+    assert frames.hw_summary() == "software"
+
+
+def test_decode_workers(monkeypatch):
+    monkeypatch.setenv("BDC_INDEX_DECODERS", "3")
+    assert build.decode_workers() == 3
+    monkeypatch.setenv("BDC_INDEX_DECODERS", "junk")
+    assert 2 <= build.decode_workers() <= 4
+
+
+def test_embedder_tensor_preprocessing_matches_pil(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchvision")
+    tf = pytest.importorskip("transformers")
+    from betterdashcams.search.models import Embedder
+    cfg = tf.SiglipConfig(
+        text_config=dict(hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+                         num_attention_heads=2, vocab_size=100, max_position_embeddings=64),
+        vision_config=dict(hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+                           num_attention_heads=2, image_size=64, patch_size=16))
+    torch.manual_seed(0)
+    tf.SiglipModel(cfg).save_pretrained(tmp_path)
+    tokenizers = pytest.importorskip("tokenizers")
+    tok = tokenizers.Tokenizer(tokenizers.models.WordLevel({"<pad>": 0, "<unk>": 1}, unk_token="<unk>"))
+    tok.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    tf.SiglipProcessor(image_processor=tf.SiglipImageProcessor(size={"height": 64, "width": 64}),
+                       tokenizer=tf.PreTrainedTokenizerFast(tokenizer_object=tok, pad_token="<pad>",
+                                                           unk_token="<unk>")).save_pretrained(tmp_path)
+    try:
+        emb = Embedder(str(tmp_path), "cpu")
+    except Exception as e:  # processor/tokenizer layout differs in this transformers
+        pytest.skip(f"tiny model not loadable here: {e}")
+    rng = np.random.default_rng(0)
+    ims = [rng.integers(0, 255, (90, 160, 3), dtype=np.uint8) for _ in range(3)]
+    a = emb.images(ims)
+    emb._tensor_ok = False
+    b = emb.images(ims)
+    assert np.abs(a.astype(np.float32) - b.astype(np.float32)).max() < 2e-3

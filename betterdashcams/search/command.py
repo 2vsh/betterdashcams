@@ -38,7 +38,10 @@ def add_parser(sub) -> None:
     p.add_argument("--since", help="only clips starting at/after this date or time")
     p.add_argument("--until", help="only clips starting before this time (a bare date includes that day)")
     p.add_argument("--limit", type=int, help="stop after this many clips")
-    p.add_argument("--batch", type=int, default=32, help="frames per model call (default 32)")
+    p.add_argument("--batch", type=int, default=64, help="frames per model call (default 64)")
+    p.add_argument("--hwaccel", help="video decoder: auto (default; VideoToolbox, NVDEC, D3D11VA "
+                   "or VAAPI if one works, else software), none, or an ffmpeg -hwaccel name. "
+                   "Same as BDC_HWACCEL")
     p.add_argument("--force", action="store_true", help="re-index clips that are already indexed")
     p.set_defaults(func=run_index)
 
@@ -119,6 +122,9 @@ def run_index(args) -> int:
     if not items:
         print("No videos found.", file=sys.stderr)
         return 1
+    if getattr(args, "hwaccel", None):
+        import os
+        os.environ["BDC_HWACCEL"] = args.hwaccel
     try:
         ensure_downloaded(args.model, log=lambda m: print(m, flush=True))
         print(f"Loading {args.model} on {device_summary(args.device)} "
