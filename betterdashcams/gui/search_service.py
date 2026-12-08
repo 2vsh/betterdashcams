@@ -64,8 +64,10 @@ class SearchService:
                      negative: str | None = None, transcripts_dir: str | None = None,
                      device: str = "auto", combined: str | None = None,
                      on_done: Callable, on_error: Callable[[str], None],
-                     on_status: Callable[[str], None] | None = None) -> None:
-        """Search on a worker thread; ``on_done((index, moments, seconds))`` on the UI thread."""
+                     on_status: Callable[[str], None] | None = None, jobs=None) -> None:
+        """Search on a worker thread; ``on_done((index, moments, seconds))`` on the UI thread.
+        ``jobs``: the app's JobManager, so a slow search (first model load) shows
+        in the Jobs dock like other long reads."""
         import time
 
         def work():
@@ -85,7 +87,11 @@ class SearchService:
         if on_status and self.embedder is None:
             on_status("Loading the search model (several seconds; the first time it downloads "
                       "about 1.5 GB)…")
-        run_bg(work, on_done, on_error)
+        if jobs is not None:
+            jobs.run_task(f"Search: {query[:40]}", lambda _t: work(), on_done, on_error,
+                          key="search")
+        else:
+            run_bg(work, on_done, on_error)
 
 
 _service: SearchService | None = None

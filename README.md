@@ -178,7 +178,14 @@ Every command has `-h` with all its options.
   ETA and their full log, starting with the exact command so you can rerun it
   in a terminal. When a job ends the status bar says so (with the error if it
   failed). `Ctrl+J`, or **Jobs** at the bottom right, hides the panel; that
-  button keeps showing the running job's progress.
+  button keeps showing the running job's progress and time left.
+* Reads that take more than a moment (scanning the card, reading GPS for the
+  Map, library stats, checking a card before import, loading a search) show in
+  the Jobs panel too, whatever page you're on, and can be cancelled there.
+  They keep going when you switch pages. Only one of each runs at a time:
+  changing what you asked for (another card, a new hard-brake threshold)
+  replaces the running one. GPS that was already read is saved every 50 clips,
+  so cancelling or quitting doesn't lose it.
 * The window remembers its size, the Jobs panel and where you dragged the
   dividers on each page.
 * **Help:** press `F1`, or the **?** next to a page's title, for help on that
@@ -650,6 +657,9 @@ packaging/        PyInstaller build of the Mac .app and Windows .exe
 2. Add `betterdashcams/gui/pages/<feature>.py` with a `Page` subclass (see
    `pages/base.py`; `pages/combine.py` is a full example). Read the card from
    `self.ctx.scan`, start work with `self.ctx.jobs.submit(title, [args...])`.
+   An in-process read that can take more than a second or two goes through
+   `self.ctx.jobs.run_task(title, fn, on_done, key=...)` (`fn(task)` calls
+   `task.progress(i, n, msg)`), so it shows in the Jobs panel with Cancel.
 3. Add the class to `PAGES` in `pages/__init__.py`.
 4. Add a `Topic(..., page="<your page title>")` to `gui/help_topics.py` (a
    test fails until you do) and a section to this README.

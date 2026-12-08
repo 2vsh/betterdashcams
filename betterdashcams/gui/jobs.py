@@ -1,4 +1,5 @@
-"""Background jobs: each one is a ``bdc ...`` subprocess.
+"""Background jobs: each one is a ``bdc ...`` subprocess, or an in-app task
+(``run_task``: card scan, GPS reading, library stats) shown the same way.
 
 Running the CLI in its own process keeps the window responsive, lets the user
 cancel cleanly, and means every GUI action is also reproducible from the
@@ -19,7 +20,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, Signal
+from PySide6.QtCore import (
+    QObject, QProcess, QProcessEnvironment, Qt, QThreadPool, QTimer, Signal,
+)
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton,
@@ -27,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import runtime
+from .tasks import TaskCancelled, TaskHandle, _live, _Task
 from .widgets import install_copy
 
 PROGRESS_RE = re.compile(r"^\s*\[(\d+)/(\d+)\]")
@@ -94,9 +98,19 @@ class Job:
     log: list[str] = field(default_factory=list)
     on_finish: object = None  # callable(job) run on the UI thread when it ends
     process: QProcess | None = None
+    handle: TaskHandle | None = None  # set for in-app tasks (run_task)
+    key: str | None = None
+    on_progress: object = None  # in-app tasks: callable(done, total, msg) on the UI thread
+    on_partial: object = None  # in-app tasks: callable(value) on the UI thread
+
+    @property
+    def in_app(self) -> bool:
+        return self.handle is not None
 
     @property
     def command(self) -> str:
+        if self.in_app:
+            return f"(in-app task) {self.title}"
         # Quote for the shell the user would paste it into (cmd.exe on Windows).
         if sys.platform == "win32":
             return "bdc " + subprocess.list2cmdline(self.args)
@@ -115,6 +129,14 @@ class Job:
         return self.elapsed / self.done * (self.total - self.done)
 
 
+def _append_log(job: Job, line: str) -> None:
+    job.log.append(line)
+    if len(job.log) > LOG_MAX_LINES:
+        # Keep the command line, drop the oldest output in one go (not per line).
+        cut = len(job.log) - LOG_MAX_LINES + LOG_MAX_LINES // 10
+        job.log[1:cut + 1] = [f"… {cut:,} older lines dropped …"]
+
+
 class JobManager(QObject):
     """Queue of ``bdc`` subprocesses. Runs ``max_parallel`` at a time (default 1,
     since ffmpeg and Whisper already use every core)."""
@@ -123,6 +145,8 @@ class JobManager(QObject):
     output = Signal(object, str)  # Job, line
     finished = Signal(object)  # Job
     pruned = Signal()  # old finished jobs were dropped from ``jobs``
+    _task_progress = Signal(object, int, int, str)  # from worker threads to the UI thread
+    _task_partial = Signal(object, object)  # Job, partial result
 
     def __init__(self, parent=None, max_parallel: int = 1, program: list[str] | None = None):
         super().__init__(parent)
@@ -131,6 +155,9 @@ class JobManager(QObject):
         # How to launch the CLI. Same interpreter as the GUI, so the same install.
         self.program = program or runtime.cli_command()
         self._next_id = 1
+        self._tasks: list[Job] = []  # in-app tasks still running (shown or not yet)
+        self._task_progress.connect(self._on_task_progress)
+        self._task_partial.connect(self._on_task_partial)
 
     # ------------------------------------------------------------------ API
     def submit(self, title: str, args: list[str], on_finish=None) -> Job:
@@ -142,7 +169,113 @@ class JobManager(QObject):
         self._pump()
         return job
 
+    def run_task(self, title: str, fn, on_done=None, on_error=None, *, key: str | None = None,
+                 on_progress=None, on_cancel=None, on_partial=None, quiet_for: float = 1.5,
+                 pool=None) -> Job:
+        """Run ``fn(handle)`` on a worker thread as an in-app job.
+
+        It joins the Jobs dock (progress, time left, Cancel) only if it is still
+        running after ``quiet_for`` seconds, so quick reads stay quiet. ``key``:
+        at most one task per key; a new one cancels the old (no duplicate reads).
+        Callbacks run on the UI thread: ``on_done(result)``, ``on_error(msg)``,
+        ``on_progress(done, total, msg)``, ``on_cancel()``, ``on_partial(value)``
+        for each ``handle.partial(value)`` (draw results as they come in).
+        """
+        if key is not None:
+            for old in [t for t in self._tasks if t.key == key]:
+                self.cancel(old)
+        job = Job(0, title, [], key=key)
+        job.handle = TaskHandle(lambda d, t, m: self._task_progress.emit(job, d, t, m),
+                                lambda v: self._task_partial.emit(job, v))
+        job.on_partial = on_partial
+        job.state = RUNNING
+        job.started = time.monotonic()
+        job.on_progress = on_progress
+        self._tasks.append(job)
+
+        def work():
+            try:
+                return ("ok", fn(job.handle))
+            except TaskCancelled:
+                return ("cancelled", None)
+
+        def finish(kind, value):
+            _live.discard(task)
+            if job in self._tasks:
+                self._tasks.remove(job)
+            job.finished = time.monotonic()
+            if kind == "ok" and job.handle.cancelled:
+                kind = "cancelled"  # finished anyway, but the user said stop
+            job.state = {"ok": DONE, "cancelled": CANCELLED}.get(kind, FAILED)
+            if job.state == DONE and job.total:
+                job.done = job.total
+            if kind == "error":
+                job.last_line = str(value).splitlines()[0] if value else "failed"
+                job.log.append(str(value))
+            job.log.append(f"{job.state} after {fmt_secs(job.elapsed)}")
+            job.on_progress = job.on_partial = None  # don't keep the page's closures alive
+            if job.id:  # shown in the dock
+                self.changed.emit(job)
+                self.finished.emit(job)
+                self._prune()
+            cb = {DONE: on_done, FAILED: on_error}.get(job.state)
+            if job.state == CANCELLED:
+                if on_cancel:
+                    on_cancel()
+            elif cb:
+                cb(value)
+
+        task = _Task(work)
+        task.setAutoDelete(False)
+        _live.add(task)
+        task.signals.done.connect(lambda r: finish(*r))
+        task.signals.failed.connect(lambda msg: finish("error", msg))
+        if quiet_for <= 0:
+            self._show_task(job)
+        else:
+            QTimer.singleShot(int(quiet_for * 1000), lambda: self._show_task(job))
+        (pool or QThreadPool.globalInstance()).start(task)
+        return job
+
+    def _show_task(self, job: Job) -> None:
+        if job.state != RUNNING or job.id:
+            return
+        job.id = self._next_id
+        self._next_id += 1
+        job.log.insert(0, f"{job.title} (runs inside the app)")
+        self.jobs.append(job)
+        self.changed.emit(job)
+
+    def _on_task_progress(self, job: Job, done: int, total: int, msg: str) -> None:
+        if job.state != RUNNING:
+            return
+        job.done, job.total = done, total
+        if msg and msg != job.last_line:
+            job.last_line = msg
+            _append_log(job, msg)
+            if job.id:
+                self.output.emit(job, msg)
+        if callable(job.on_progress):
+            job.on_progress(done, total, msg)
+        if job.id:
+            self.changed.emit(job)
+
+    def _on_task_partial(self, job: Job, value) -> None:
+        if job.state == RUNNING and callable(job.on_partial):
+            job.on_partial(value)
+
+    def tasks(self, key: str | None = None) -> list[Job]:
+        """In-app tasks still running (shown in the dock or not yet)."""
+        return [t for t in self._tasks if key is None or t.key == key]
+
     def cancel(self, job: Job) -> None:
+        if job.in_app:
+            if job.state == RUNNING:
+                job.handle.cancel()
+                job.last_line = "cancelling…"
+                if job.id:
+                    self.changed.emit(job)
+            return
         if job.state == QUEUED:
             job.state = CANCELLED
             self.changed.emit(job)
@@ -159,7 +292,8 @@ class JobManager(QObject):
 
     # ------------------------------------------------------------ internals
     def _pump(self) -> None:
-        while len(self.running()) < self.max_parallel:
+        # In-app tasks don't take a slot: a GPS read shouldn't wait for Whisper.
+        while sum(1 for j in self.running() if not j.in_app) < self.max_parallel:
             nxt = next((j for j in self.jobs if j.state == QUEUED), None)
             if nxt is None:
                 return
@@ -231,11 +365,7 @@ class JobManager(QObject):
         self.pruned.emit()
 
     def _line(self, job: Job, line: str) -> None:
-        job.log.append(line)
-        if len(job.log) > LOG_MAX_LINES:
-            # Keep the command line, drop the oldest output in one go (not per line).
-            cut = len(job.log) - LOG_MAX_LINES + LOG_MAX_LINES // 10
-            job.log[1:cut + 1] = [f"… {cut:,} older lines dropped …"]
+        _append_log(job, line)
         job.last_line = line.strip()
         m = PROGRESS_RE.match(line)
         if m:

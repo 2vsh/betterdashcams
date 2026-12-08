@@ -366,9 +366,11 @@ class ViewerPage(Page):
     def _open_clips(self, clips, title: str) -> None:
         self._loading(f"Reading {len(clips)} clips…")
         gen = self._next_gen()
-        run_bg(lambda: _with_360(from_clips(clips, title)),
-               lambda r: gen == self._gen and self._loaded(gen, *r),
-               lambda err: self._failed(gen, err))
+        self.ctx.jobs.run_task(f"Open {title} in the Trip Viewer",
+                               lambda _t: _with_360(from_clips(clips, title)),
+                               lambda r: gen == self._gen and self._loaded(gen, *r),
+                               lambda err: self._failed(gen, err), key="viewer-open",
+                               on_cancel=lambda: self._failed(gen, "Cancelled"))
 
     def _open_combined(self) -> None:
         start = str(self.ctx.settings.value("combine/output", "") or Path.home())
@@ -382,9 +384,11 @@ class ViewerPage(Page):
         self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
         self._loading(f"Opening {Path(path).name}…")
         gen = self._next_gen()
-        run_bg(lambda: _with_360(from_combined(path)),
-               lambda r: gen == self._gen and self._loaded(gen, *r),
-               lambda err: self._failed(gen, err))
+        self.ctx.jobs.run_task(f"Open {Path(path).name} in the Trip Viewer",
+                               lambda _t: _with_360(from_combined(path)),
+                               lambda r: gen == self._gen and self._loaded(gen, *r),
+                               lambda err: self._failed(gen, err), key="viewer-open",
+                               on_cancel=lambda: self._failed(gen, "Cancelled"))
 
     # ------------------------------------------------------------ 360 views
     def _loaded(self, gen: int, tl: Timeline, is360: bool) -> None:
@@ -527,7 +531,9 @@ class ViewerPage(Page):
                                                      "</span>" if notes else "") if x))
             self._on_position(self.player.current_time() if self.player else self.bar.t)
 
-        run_bg(lambda: load_trip_data(tl, tdir, hfile), done, lambda err: self._failed(gen, err))
+        self.ctx.jobs.run_task("Read trip events for the Trip Viewer",
+                               lambda _t: load_trip_data(tl, tdir, hfile), done,
+                               lambda err: self._failed(gen, err), key="viewer-data")
 
     def _merge_external(self, refresh: bool = True) -> None:
         """Swap in the markers other pages added (search hits etc.)."""

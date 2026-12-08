@@ -1,11 +1,16 @@
-"""Run short in-process work (card scans, reading transcripts) off the UI thread.
+"""Run in-process work off the UI thread.
 
-Long or heavy work (ffmpeg, Whisper) goes through ``jobs.JobManager`` instead,
-which runs it in a separate process.
+* ``run_bg``: quick reads nobody needs to see (a second or two at most).
+* ``JobManager.run_task`` (jobs.py): in-process reads that can take a while
+  (card scan, GPS, library stats). They show in the Jobs dock with progress,
+  time left and Cancel once they run longer than a moment, whatever page is open.
+* ``JobManager.submit``: heavy work (ffmpeg, Whisper) as a ``bdc`` subprocess.
 """
 
 from __future__ import annotations
 
+import threading
+import time
 import traceback
 from typing import Any, Callable
 
@@ -33,6 +38,49 @@ class _Task(QRunnable):
 
 
 _live: set[_Task] = set()
+
+
+class TaskCancelled(Exception):
+    """Raised inside a task's worker when the user cancelled it."""
+
+
+class TaskHandle:
+    """What a ``run_task`` worker gets: report progress, check for Cancel.
+
+    ``progress`` is safe to call from the worker thread and as often as you
+    like (it is throttled); it also raises TaskCancelled once the user has
+    cancelled, so a loop that reports progress stops by itself."""
+
+    def __init__(self, emit: Callable[[int, int, str], None],
+                 publish: Callable[[Any], None] | None = None):
+        self._emit = emit
+        self._publish = publish
+        self._cancel = threading.Event()
+        self._last = 0.0
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def check(self) -> None:
+        if self._cancel.is_set():
+            raise TaskCancelled()
+
+    def partial(self, value: Any) -> None:
+        """Hand a partial result to the UI thread (run_task's ``on_partial``)."""
+        self.check()
+        if self._publish is not None:
+            self._publish(value)
+
+    def progress(self, done: int, total: int, message: str = "") -> None:
+        self.check()
+        now = time.monotonic()
+        if now - self._last >= 0.1 or (total and done >= total):
+            self._last = now
+            self._emit(done, total, message)
 
 
 def run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None],

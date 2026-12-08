@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
 from ..clips import DEFAULT_CLIP_SECONDS, Clip, filter_clips
-from ..combine.trips import DEFAULT_GAP_SECONDS, group_trips
+from ..combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
 from ..highlights import braking, gps
 from .geo import cache_dir, haversine_m
 
@@ -275,19 +275,48 @@ def build_routes(
     brake_g: float = 0.35,
     source: GpsSource | None = None,
     progress: ProgressFn | None = None,
+    first: Callable[[Trip], bool] | None = None,
+    on_route: Callable[[TripRoute], None] | None = None,
 ) -> list[TripRoute]:
     """One TripRoute per trip and camera (front camera preferred, so each trip
     is drawn once). ``highlights`` are ``highlights.json`` files or folders
-    holding them (``<folder>/trips/*/highlights.json`` too)."""
+    holding them (``<folder>/trips/*/highlights.json`` too).
+
+    ``progress`` may raise (e.g. the GUI's Cancel): what was read so far is
+    saved first. The GPS cache is also saved every ``SAVE_EVERY`` clips, so
+    quitting halfway through a big card doesn't lose the work.
+
+    ``first(trip)``: trips it returns True for are read before the rest. It is
+    asked again before every trip, so a caller can change what it wants while
+    the read runs (the Map: the date range and kinds on screen).
+    ``on_route(route)``: each trip as soon as its GPS is read (before highlight
+    pins are added), so a caller can draw partial results."""
     source = source or CachedGpsReader()
     report = progress or (lambda *_: None)
     videos = filter_clips([c for c in clips if not c.is_photo], kinds=tuple(kinds))
     trips = group_trips(videos, gap=gap)
     total = len(videos)
-    done = 0
     routes: list[TripRoute] = []
     by_stem: dict[str, tuple[TripRoute, int]] = {}
-    for trip in trips:
+    try:
+        _read_routes(trips, total, routes, by_stem, source, brake_g, report, first, on_route)
+    finally:
+        source.save()
+    routes.sort(key=lambda r: r.index)
+    return _finish_routes(routes, by_stem, highlights, extra_markers)
+
+
+SAVE_EVERY = 50  # clips read between GPS cache saves
+
+
+def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=None,
+                 on_route=None) -> None:
+    done = 0
+    since_save = 0
+    pending = list(trips)
+    while pending:
+        i = next((k for k, t in enumerate(pending) if first(t)), 0) if first else 0
+        trip = pending.pop(i)
         cams = trip.cameras
         cam = "F" if "F" in cams else cams[0]
         tclips = trip.clips_for(cam)
@@ -299,6 +328,10 @@ def build_routes(
             done += 1
             report(done, total, f"Reading GPS: {done:,} / {total:,} clips ({c.path.name})")
             entry = source.get(c, brake_g)
+            since_save += 1
+            if since_save >= SAVE_EVERY:
+                since_save = 0
+                source.save()
             dur = float(entry.get("dur") or DEFAULT_CLIP_SECONDS)
             if dur < 0.5:
                 continue  # broken clip; the viewer skips these too
@@ -324,8 +357,11 @@ def build_routes(
             _pin(route, ci, off, "brake", f"brake {g:.2f} g", detail, score)
         _pin_locked(route)
         routes.append(route)
-    source.save()
+        if on_route is not None:
+            on_route(route)
 
+
+def _finish_routes(routes, by_stem, highlights, extra_markers) -> list[TripRoute]:
     for doc in _highlight_docs(highlights):
         for m in doc.get("moments", []):
             _pin_moment(m, by_stem, routes)

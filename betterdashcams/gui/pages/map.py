@@ -4,11 +4,12 @@ Double-click anything to open the Trip Viewer at that moment."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate, QObject, Qt, Signal
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QHBoxLayout, QInputDialog, QLabel,
     QProgressBar, QPushButton, QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget,
@@ -22,7 +23,6 @@ from ...viewer.markers import LANE_LABELS, fmt_clock
 from ..context import CardScan
 from ..jobs import fmt_secs
 from ..map_canvas import SPEED_STOPS, MapCanvas, Pick
-from ..tasks import run_bg
 from ..tiles import TileCache
 from ..timeline_bar import LANE_COLORS, lane_color
 from ..widgets import DataTable, PathPicker, StatGrid, colored_checkbox, human_size
@@ -30,10 +30,6 @@ from .base import Page
 
 MAP_LANES = ["moment", "brake", "locked", "search"]
 QUICK_RANGES = [("All", None), ("7 days", 7), ("30 days", 30), ("90 days", 90), ("1 year", 365)]
-
-
-class _Progress(QObject):
-    changed = Signal(int, int, str)
 
 
 class MapPage(Page):
@@ -57,6 +53,8 @@ class MapPage(Page):
         self._gen = 0
         self._fitted = False
         self._stats = ""
+        self._partial: list[TripRoute] = []  # trips read so far by the running read
+        self._want = MapFilter()  # what's on screen; the GPS read does these trips first
         self._t0 = 0.0
         self._gps_count = ""  # "120 / 450" while reading GPS
         self._ev_ids: set[int] = set()
@@ -171,9 +169,10 @@ class MapPage(Page):
         bar_row.addWidget(self.progress, 1)
         bar_row.addWidget(self.progress_label, 2)
         self.layout_.addLayout(bar_row)
+        # Trips drawn while the read runs, a batch at a time (not per trip).
+        self._partial_timer = QTimer(self, singleShot=True, interval=700)
+        self._partial_timer.timeout.connect(self._show_partial)
         self._set_busy(None)
-        self._progress = _Progress()
-        self._progress.changed.connect(self._on_progress)
 
         # ------------------------------------------------------------ map
         self.tiles = TileCache(parent=self)
@@ -361,23 +360,16 @@ class MapPage(Page):
         extra = list(self.ctx.timeline_markers)
         card_clips = list(scan.videos) if scan is not None else []
         self._building = True
+        self._partial = []
         self.rebuild_btn.setEnabled(False)
         self._t0 = time.monotonic()
         self._set_busy("Reading GPS", "Looking for clips…")
-        sig = self._progress
-        last = [0]
-
-        def progress(done, total, msg):
-            if done - last[0] >= 10 or done == total:
-                last[0] = done
-                sig.changed.emit(done, total, msg)
-
-        def work():
+        def work(task):
             from ...library import clip_id
             from ...mapview.routes import CachedGpsReader, LibraryGpsSource
             clips = {}
             if lib is not None:
-                sig.changed.emit(0, 0, "Reading the footage library…")
+                task.progress(0, 0, "Reading the footage library…")
                 for lc in lib.clips():
                     try:
                         c = lc.as_clip()
@@ -389,8 +381,14 @@ class MapPage(Page):
             for c in card_clips:
                 clips.setdefault(clip_id(c.path.name), c)
             src = LibraryGpsSource(lib) if lib is not None else CachedGpsReader()
-            routes = build_routes(clips.values(), gap=gap, highlights=hl, extra_markers=extra,
-                                  source=src, progress=progress)
+            # Trips matching the filters on screen go first; asked again per trip,
+            # so changing the dates or Parking mid-read retargets it without a restart.
+            routes = build_routes(
+                clips.values(), gap=gap, highlights=hl, extra_markers=extra, source=src,
+                progress=task.progress,
+                first=lambda t: self._want.wants(t.start.date(), t.kind),
+                # A copy: the worker still adds highlight pins to the original.
+                on_route=lambda r: task.partial(dataclasses.replace(r, events=list(r.events))))
             return routes, src, in_lib, len(clips) - in_lib
 
         def done(result):
@@ -400,6 +398,8 @@ class MapPage(Page):
             self._building = False
             self.rebuild_btn.setEnabled(True)
             self._set_busy(None)
+            self._partial_timer.stop()
+            self._keep_selection(routes)
             self.routes = routes
             gps = sum(r.gps_clips for r in routes)
             n = sum(len(r.clips) for r in routes)
@@ -427,7 +427,50 @@ class MapPage(Page):
             self._set_busy(None)
             self.ctx.status.emit(f"Map: could not read routes: {err.splitlines()[0]}")
 
-        run_bg(work, done, fail)
+        def cancelled():
+            if gen != self._gen:
+                return  # replaced by a newer read
+            self._building = False
+            self.rebuild_btn.setEnabled(True)
+            self._set_busy(None)
+            self._stats = "reading cancelled (Reload to finish; what was read is kept)"
+            self._refilter()
+
+        def partial(route):
+            if gen != self._gen:
+                return
+            self._partial.append(route)
+            if not self._partial_timer.isActive():
+                self._partial_timer.start()
+
+        def progress(done_n, total, msg):
+            if gen == self._gen:
+                self._on_progress(done_n, total, msg)
+
+        # A global job: keeps going on other pages, shows in the Jobs dock with
+        # Cancel. One at a time: a new read replaces a running one.
+        self.ctx.jobs.run_task("Reading GPS for the Map", work, done, fail, key="map-gps",
+                               on_progress=progress, on_cancel=cancelled, on_partial=partial)
+
+    def _show_partial(self) -> None:
+        """Draw the trips read so far; filters apply to them as usual."""
+        if not self._building:
+            return
+        self._keep_selection(self._partial)
+        self.routes = sorted(self._partial, key=lambda r: r.index)
+        self._refilter()
+        if not self._fitted and self.shown:
+            self._fitted = True
+            self._fit_shown()
+
+    def _keep_selection(self, routes: list[TripRoute]) -> None:
+        """Routes are swapped for new objects (partial -> final): keep the selected trip."""
+        if self.selected is None:
+            return
+        key = (self.selected.index, self.selected.camera)
+        same = next((r for r in routes if (r.index, r.camera) == key), None)
+        if same is not None:
+            self.selected, self.pick = same, None
 
     def _on_progress(self, done: int, total: int, msg: str) -> None:
         if not self._building:
@@ -495,11 +538,12 @@ class MapPage(Page):
     def _refilter(self, *_):
         if not self._ready:
             return
+        self._want = self._filter()
         s = self.ctx.settings
         s.setValue("map/hidden_lanes", ",".join(l for l, cb in self.lane_boxes.items()
                                                  if not cb.isChecked()))
         s.setValue("map/parking", "true" if self.kind_boxes["parking"].isChecked() else "false")
-        flt = self._filter()
+        flt = self._want
         self.shown = flt.apply(self.routes)
         self.shown_events = [e for r in self.shown for e in flt.events(r)]
         self._ev_ids = set(map(id, self.shown_events))

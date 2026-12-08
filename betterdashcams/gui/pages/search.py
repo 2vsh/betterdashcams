@@ -290,8 +290,8 @@ class SearchPage(Page):
             if self.moments:
                 self._show()
 
-        from ..tasks import run_bg
-        run_bg(lambda: self.svc.load_index(d), done, lambda e: self._set_status(f"Index: {e}"))
+        self.ctx.jobs.run_task("Load search index", lambda _t: self.svc.load_index(d), done,
+                               lambda e: self._set_status(f"Index: {e}"), key="search-index")
 
     def _stats(self, device: str | None = None):
         idx = self.index
@@ -418,7 +418,7 @@ class SearchPage(Page):
             top=self.top.value(), negative=self.negative.text().strip() or None,
             transcripts_dir=self._transcripts_dir(), device=self.device.currentText(),
             combined=self.combined.text() or None, on_done=done, on_error=fail,
-            on_status=self._set_status)
+            on_status=self._set_status, jobs=self.ctx.jobs)
 
     def _recheck(self):
         query = self.query.text().strip()
