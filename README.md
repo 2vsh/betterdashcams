@@ -186,6 +186,8 @@ Every command has `-h` with all its options.
   changing what you asked for (another card, a new hard-brake threshold)
   replaces the running one. GPS that was already read is saved every 50 clips,
   so cancelling or quitting doesn't lose it.
+
+![Jobs panel: a finished Combine job and the Map's GPS read still running while Trips & Combine is open](docs/screenshots/jobs.png)
 * The window remembers its size, the Jobs panel and where you dragged the
   dividers on each page.
 * **Help:** press `F1`, or the **?** next to a page's title, for help on that

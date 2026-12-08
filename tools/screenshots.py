@@ -268,6 +268,37 @@ def main() -> int:
     settle(app, 0.8)
     save(win, out, "map")
 
+    # ---------------------------------------------------------------- Jobs
+    # A GPS read for the Map still running while another page is open: it's a
+    # global job (Jobs panel + status bar). Slowed down so the shot catches it.
+    import betterdashcams.mapview.routes as routes_mod
+    real_get = routes_mod.CachedGpsReader.get
+
+    def slow_get(self, clip, brake_g=0.35):
+        time.sleep(0.25)
+        return real_get(self, clip, brake_g)
+
+    gps_cache = work / "cache" / "gps_index.json"
+    if gps_cache.exists():
+        gps_cache.unlink()
+    routes_mod.CachedGpsReader.get = slow_get
+    try:
+        mp.source_box.setCurrentText("card only")
+        win.show_page("Trips & Combine")
+        win.jobs_dock.show()
+        jp = win.jobs_panel
+        wait(app, lambda: any(j.in_app and j.state == "running" and j.done > 8
+                              for j in win.ctx.jobs.jobs), 60)
+        job = next(j for j in win.ctx.jobs.jobs if j.in_app)
+        jp.select(job)
+        settle(app, 0.3)
+        save(win, out, "jobs")
+    finally:
+        routes_mod.CachedGpsReader.get = real_get
+    wait(app, lambda: not win.ctx.jobs.tasks(), 120)
+    mp.source_box.setCurrentText("card + library")
+    wait(app, lambda: not win.ctx.jobs.tasks(), 120)
+
     # ---------------------------------------------------------------- Export
     if "Export" in page:
         ex = page["Export"]
