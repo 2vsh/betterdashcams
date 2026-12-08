@@ -27,7 +27,7 @@ from ...viewer.markers import (
 from ...viewer.timeline import Timeline, from_clips, from_combined, spherical_media, with_view
 from ..context import CardScan
 from ..tasks import run_bg
-from ..widgets import DataTable, PathPicker, StatGrid, open_path
+from ..widgets import DataTable, PathPicker, StatGrid, colored_checkbox, open_path
 from .base import Page
 
 try:  # QtMultimedia ships in PySide6-Addons
@@ -264,8 +264,7 @@ class ViewerPage(Page):
         frow = QHBoxLayout()
         frow.addWidget(QLabel("Show"))
         for lane in LANES:
-            cb = QCheckBox(LANE_LABELS[lane])
-            cb.setStyleSheet(f"QCheckBox {{ color: {lane_color(lane)}; }}")
+            cb = colored_checkbox(LANE_LABELS[lane], lane_color(lane))
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._lanes_changed)
             self.lane_boxes[lane] = cb

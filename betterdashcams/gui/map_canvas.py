@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QMenu, QToolTip, QWidget
 
 from ..mapview.geo import from_unit, meters_per_pixel, to_unit
@@ -92,6 +92,9 @@ class MapCanvas(QWidget):
         self.cursor: Pick | None = None
         self.area: tuple[float, float, float, float] | None = None
         self.color_mode = "trip"  # or "speed"
+        # While the page reads GPS: (title, detail, fraction 0..1 or None).
+        # Drawn as a small card instead of the "no routes" hint.
+        self.busy: tuple[str, str, float | None] | None = None
         self._unit: dict[int, list[tuple[float, float]]] = {}
         self._screen: list[tuple[float, float, TripRoute, RoutePoint]] = []
         self._drag_from: QPointF | None = None
@@ -404,10 +407,62 @@ class MapCanvas(QWidget):
             w = p.fontMetrics().horizontalAdvance(t)
             self._label(p, QPointF(self.width() - w - 8, self.height() - 4), t)
         self._label(p, QPointF(8, 16), f"zoom {self.zoom}")
-        if not self.routes:
+        if self.busy is not None:
+            self._paint_busy(p)
+        elif not self.routes:
             p.setPen(QColor("#495057"))
             p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap,
                        "No routes to show.\nPick the card at the top, or loosen the filters.")
+
+    def set_busy(self, busy: tuple[str, str, float | None] | None) -> None:
+        if busy != self.busy:
+            self.busy = busy
+            self.update()
+
+    def _paint_busy(self, p: QPainter) -> None:
+        """A quiet status card: centred on an empty map, at the top otherwise
+        (a reload keeps the old routes visible underneath)."""
+        title, detail, frac = self.busy
+        bold = QFont(self.font())
+        bold.setBold(True)
+        fm_b = QFontMetrics(bold)
+        fm = QFontMetrics(self.font())
+        pad = 12
+        w = max(fm_b.horizontalAdvance(title), fm.horizontalAdvance(detail), 220) + 2 * pad
+        w = min(w, self.width() - 20)
+        h = pad + fm_b.height() + (4 + fm.height() if detail else 0) + 10 + 4 + pad
+        x = (self.width() - w) / 2
+        y = (self.height() - h) / 2 if not self.routes else 34
+        box = QRectF(x, y, w, h)
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1))
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.drawRoundedRect(box, 6, 6)
+        ty = y + pad
+        p.setFont(bold)
+        p.setPen(QColor("#212529"))
+        p.drawText(QRectF(x + pad, ty, w - 2 * pad, fm_b.height()), Qt.AlignLeft, title)
+        ty += fm_b.height()
+        if detail:
+            ty += 4
+            p.setFont(self.font())
+            p.setPen(QColor("#495057"))
+            p.drawText(QRectF(x + pad, ty, w - 2 * pad, fm.height()), Qt.AlignLeft,
+                       fm.elidedText(detail, Qt.ElideRight, int(w - 2 * pad)))
+            ty += fm.height()
+        # Thin bar: filled share when the total is known, a short sliding
+        # segment while it isn't (repainted by each progress update).
+        ty += 10
+        track = QRectF(x + pad, ty, w - 2 * pad, 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#dee2e6"))
+        p.drawRoundedRect(track, 2, 2)
+        p.setBrush(QColor("#1c7ed6"))
+        if frac is not None:
+            p.drawRoundedRect(QRectF(track.x(), ty, track.width() * max(0.0, min(1.0, frac)), 4),
+                              2, 2)
+        else:
+            seg = track.width() / 4
+            p.drawRoundedRect(QRectF(track.x(), ty, seg, 4), 2, 2)
 
     # ---------------------------------------------------------------- picking
     def pick_at(self, pos: QPointF, radius: float = 8.0) -> Pick | None:

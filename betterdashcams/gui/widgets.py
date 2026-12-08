@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtGui import (
+    QAction, QColor, QDesktopServices, QGuiApplication, QKeySequence, QPalette,
+)
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QWidget,
 )
 
@@ -16,6 +18,20 @@ from PySide6.QtWidgets import (
 def open_path(path: str | Path) -> None:
     """Open a file or folder with the system's default app (Finder / Explorer / player)."""
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def colored_checkbox(text: str, color: str) -> QCheckBox:
+    """A checkbox whose label is drawn in ``color``.
+
+    Colours the label through the palette, not a style sheet: on macOS a style
+    sheet swaps the native checkbox for Qt's drawn one, which loses the gap
+    between the box and the label before it, so boxes ran into the text."""
+    cb = QCheckBox(text)
+    pal = cb.palette()
+    for role in (QPalette.WindowText, QPalette.ButtonText, QPalette.Text):
+        pal.setColor(role, QColor(color))
+    cb.setPalette(pal)
+    return cb
 
 
 def human_size(n: float) -> str:

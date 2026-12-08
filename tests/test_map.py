@@ -226,6 +226,41 @@ def test_map_page_filters_and_opens_viewer(app, tmp_path, cache, monkeypatch):
     win.close()
 
 
+def test_map_page_shows_gps_reading_progress(app, tmp_path, cache, monkeypatch):
+    """While GPS is read, the map says so (count, bar) instead of "No routes"."""
+    monkeypatch.setenv("BDC_LIBRARY", str(tmp_path / "no-library"))
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.map import MapPage
+    card = make_card(tmp_path / "card", seconds=60)
+    win = MainWindow()
+    page = next(p for p in win.pages if isinstance(p, MapPage))
+    page.tiles_box.setChecked(False)
+    win.ctx.set_card(str(card))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    win.show_page("Map")
+    assert page._building and page.canvas.busy is not None
+    assert page.canvas.busy[0].startswith("Reading GPS")
+    # A count with a known total fills the bar and the summary.
+    page._on_progress(3, 12, "Reading GPS: 3 / 12 clips")
+    title, detail, frac = page.canvas.busy
+    assert detail.startswith("3 / 12 clips") and frac == 0.25
+    assert "3 / 12" in page.progress_label.text() and not page.progress_label.isHidden()
+    page.canvas.repaint()  # paints the busy card without errors
+    assert wait(app, lambda: len(page.routes) == 3)
+    assert page.canvas.busy is None and page.progress_label.isHidden()
+    win.close()
+
+
+def test_lane_checkboxes_keep_native_spacing(app):
+    """A style sheet on a QCheckBox drops the macOS gap between the box and the
+    text before it; lane colours go through the palette instead."""
+    from PySide6.QtGui import QColor, QPalette
+    from betterdashcams.gui.widgets import colored_checkbox
+    cb = colored_checkbox("Hard brake", "#8a0303")
+    assert cb.styleSheet() == ""
+    assert cb.palette().color(QPalette.WindowText) == QColor("#8a0303")
+
+
 def test_tile_cache_offline(app, tmp_path):
     from PySide6.QtGui import QColor, QPixmap
     from betterdashcams.gui.tiles import TileCache

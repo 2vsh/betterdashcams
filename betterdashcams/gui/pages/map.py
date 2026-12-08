@@ -5,12 +5,13 @@ Double-click anything to open the Trip Viewer at that moment."""
 from __future__ import annotations
 
 import json
+import time
 from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QHBoxLayout, QInputDialog, QLabel,
-    QProgressBar, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ...combine.trips import DEFAULT_GAP_SECONDS
@@ -19,11 +20,12 @@ from ...mapview.places import Place, frequent_stops, nearest_place
 from ...mapview.routes import MapEvent, TripRoute, build_routes
 from ...viewer.markers import LANE_LABELS, fmt_clock
 from ..context import CardScan
+from ..jobs import fmt_secs
 from ..map_canvas import SPEED_STOPS, MapCanvas, Pick
 from ..tasks import run_bg
 from ..tiles import TileCache
 from ..timeline_bar import LANE_COLORS, lane_color
-from ..widgets import DataTable, PathPicker, StatGrid, human_size
+from ..widgets import DataTable, PathPicker, StatGrid, colored_checkbox, human_size
 from .base import Page
 
 MAP_LANES = ["moment", "brake", "locked", "search"]
@@ -55,6 +57,8 @@ class MapPage(Page):
         self._gen = 0
         self._fitted = False
         self._stats = ""
+        self._t0 = 0.0
+        self._gps_count = ""  # "120 / 450" while reading GPS
         self._ev_ids: set[int] = set()
 
         # ------------------------------------------------------------ filters
@@ -113,11 +117,11 @@ class MapPage(Page):
         hidden = str(s.value("map/hidden_lanes", "")).split(",")
         self.lane_boxes: dict[str, QCheckBox] = {}
         for lane in MAP_LANES:
-            cb = QCheckBox(LANE_LABELS[lane])
-            cb.setStyleSheet(f"QCheckBox {{ color: {lane_color(lane)}; }}")
+            cb = colored_checkbox(LANE_LABELS[lane], lane_color(lane))
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._refilter)
             self.lane_boxes[lane] = cb
+            f3.addSpacing(8)
             f3.addWidget(cb)
         f2.addWidget(QLabel("Colour"))
         self.color_box = QComboBox()
@@ -154,10 +158,20 @@ class MapPage(Page):
         f2.addWidget(self.rebuild_btn)
         self.layout_.addLayout(f2)
 
+        # Progress: macOS draws no text inside a QProgressBar, so the count and
+        # time left go in a label beside it (and on the map, see _set_busy).
+        bar_row = QHBoxLayout()
         self.progress = QProgressBar()
         self.progress.setMaximumHeight(16)
-        self.progress.hide()
-        self.layout_.addWidget(self.progress)
+        self.progress.setTextVisible(False)
+        self.progress_label = QLabel()
+        self.progress_label.setStyleSheet("color: gray")
+        self.progress_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.progress_label.setMinimumWidth(1)
+        bar_row.addWidget(self.progress, 1)
+        bar_row.addWidget(self.progress_label, 2)
+        self.layout_.addLayout(bar_row)
+        self._set_busy(None)
         self._progress = _Progress()
         self._progress.changed.connect(self._on_progress)
 
@@ -282,16 +296,21 @@ class MapPage(Page):
         self.selected: TripRoute | None = None
         self.pick: Pick | None = None
         ctx.timeline_markers_added.connect(lambda _m: self._dirty_rebuild())
+        ctx.scan_progress.connect(self._card_scan_progress)
+        ctx.scan_failed.connect(lambda _m: None if self._building else self._set_busy(None))
         self._ready = True
         self._refresh_places()
         self._refilter()
 
     # ------------------------------------------------------------ building
     def on_card_scanned(self, scan: CardScan) -> None:
+        if not self._building:
+            self._set_busy(None)  # the card-scan card; rebuild() shows its own
         self._dirty_rebuild()
 
     def on_card_changed(self, path: str) -> None:
         self.routes = []
+        self._stats = ""
         self._fitted = False
         self._refilter()
 
@@ -329,6 +348,7 @@ class MapPage(Page):
             self.routes = []
             self._stats = ("no footage: pick the card at the top" if mode != "library only" else
                            "no library set up (bdc import)")
+            self._set_busy(None)
             self._refilter()
             return
         self._dirty = False
@@ -342,9 +362,8 @@ class MapPage(Page):
         card_clips = list(scan.videos) if scan is not None else []
         self._building = True
         self.rebuild_btn.setEnabled(False)
-        self.progress.setRange(0, 0)
-        self.progress.setFormat("Reading GPS…")
-        self.progress.show()
+        self._t0 = time.monotonic()
+        self._set_busy("Reading GPS", "Looking for clips…")
         sig = self._progress
         last = [0]
 
@@ -380,7 +399,7 @@ class MapPage(Page):
             routes, src, in_lib, card_only = result
             self._building = False
             self.rebuild_btn.setEnabled(True)
-            self.progress.hide()
+            self._set_busy(None)
             self.routes = routes
             gps = sum(r.gps_clips for r in routes)
             n = sum(len(r.clips) for r in routes)
@@ -405,16 +424,60 @@ class MapPage(Page):
                 return
             self._building = False
             self.rebuild_btn.setEnabled(True)
-            self.progress.hide()
+            self._set_busy(None)
             self.ctx.status.emit(f"Map: could not read routes: {err.splitlines()[0]}")
 
         run_bg(work, done, fail)
 
     def _on_progress(self, done: int, total: int, msg: str) -> None:
-        if total:
-            self.progress.setRange(0, total)
-            self.progress.setValue(done)
-        self.progress.setFormat(f"{msg}  (%p%)" if total else msg)
+        if not self._building:
+            return
+        if not total:
+            self._set_busy("Reading GPS", msg)
+            return
+        detail = f"{done:,} / {total:,} clips"
+        elapsed = time.monotonic() - self._t0
+        # ETA once there's enough to go on; cached clips are fast, so the
+        # early rate overstates the time left and it settles as it goes.
+        if 0 < done < total and elapsed > 2:
+            left = elapsed / done * (total - done)
+            detail += f" · about {fmt_secs(left)} left"
+        self._set_busy("Reading GPS", detail, done / total)
+
+    def _set_busy(self, title: str | None, detail: str = "",
+                  frac: float | None = None) -> None:
+        """One place for 'something is loading': the thin bar + label under the
+        filters, the card on the map, and the GPS line of the summary."""
+        if title is None:
+            self.progress.hide()
+            self.progress_label.hide()
+            self.canvas_busy(None)
+            self._gps_count = ""
+            return
+        if frac is None:
+            self.progress.setRange(0, 0)
+        else:
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(int(frac * 1000))
+        self.progress.show()
+        self.progress_label.setText(f"{title}: {detail}" if detail else title)
+        self.progress_label.show()
+        self.canvas_busy((title + "…", detail, frac))
+        self._gps_count = detail.split(" · ")[0] if frac is not None else ""
+        if self._ready:
+            self._show_summary()
+
+    def canvas_busy(self, busy) -> None:
+        canvas = getattr(self, "canvas", None)  # the bar is built before the map
+        if canvas is not None:
+            canvas.set_busy(busy)
+
+    def _card_scan_progress(self, done: int, total: int, msg: str) -> None:
+        # The map can't read GPS until the card scan lists the clips; say so
+        # instead of showing "No routes" meanwhile.
+        if self._building or self.source_box.currentText() == "library only":
+            return
+        self._set_busy("Scanning the card", msg, done / total if total else None)
 
     # ------------------------------------------------------------ filtering
     def _filter(self) -> MapFilter:
@@ -638,8 +701,10 @@ class MapPage(Page):
             ("Recorded", fmt_clock(secs)),
             ("Dates", f"{first:%Y-%m-%d} → {last:%Y-%m-%d}" if first else "—"),
             ("Pins", ", ".join(f"{LANE_LABELS.get(k, k)} {v}" for k, v in counts.items()) or "none"),
-            ("GPS", self._stats.split(" (")[0] if self._stats else
-             ("reading…" if self._building else "not read yet")),
+            ("GPS", self._stats.split(" (")[0] if self._stats and not self._building else
+             (f"reading {self._gps_count}…" if self._building and self._gps_count else
+              "reading…" if self._building else
+              "waiting for the card scan…" if self.ctx.scanning else "not read yet")),
             ("Tiles", f"{files:,} cached ({human_size(size)})" if self.tiles_box.isChecked()
              else "off (offline grid)"),
             ("Places", f"{len(self.places)}"),
