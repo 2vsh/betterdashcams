@@ -53,3 +53,22 @@ def run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None],
     task.signals.done.connect(lambda r: finish(on_done, r))
     task.signals.failed.connect(lambda msg: finish(on_error, msg))
     (pool or QThreadPool.globalInstance()).start(task)
+
+
+def wait_for_workers(timeout_ms: int = 3000, pools=()) -> bool:
+    """At quit: drop queued tasks and give running ones ``timeout_ms`` to end.
+
+    Qt joins every pool thread when the app object goes away, so a worker stuck
+    on a dead network share or an unplugged card (a stat or read that never
+    returns) would otherwise keep the closed app alive in the background.
+    ``pools``: pages' own pools, checked too. Returns False if some task is
+    still running; the caller then exits hard.
+    """
+    import time
+    deadline = time.monotonic() + timeout_ms / 1000
+    ok = True
+    for pool in (QThreadPool.globalInstance(), *pools):
+        pool.clear()
+        left = max(0, int((deadline - time.monotonic()) * 1000))
+        ok = pool.waitForDone(left) and ok
+    return ok

@@ -214,7 +214,7 @@ def _remote_head() -> Commit:
 def _git(root: Path, *args: str, check: bool = True, timeout: float = 120, strip: bool = True) -> str:
     try:
         r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                           timeout=timeout, **_no_window())
+                           timeout=timeout, env=_git_env(), **_no_window())
     except FileNotFoundError:
         raise UpdateError("git is not installed, but this folder is a git checkout")
     except subprocess.TimeoutExpired:
@@ -222,6 +222,21 @@ def _git(root: Path, *args: str, check: bool = True, timeout: float = 120, strip
     if check and r.returncode != 0:
         raise UpdateError(f"git {' '.join(args)} failed: {(r.stderr or r.stdout).strip()}")
     return r.stdout.strip() if strip else r.stdout
+
+
+def _git_env() -> dict:
+    """Never let git wait for a person: a background update check has no one to
+    type a password or click a credential dialog, so it would sit until the
+    timeout (or forever, for a dialog on another screen)."""
+    env = dict(os.environ)
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():  # `bdc update` in a terminal
+            return env
+    except (OSError, ValueError):
+        pass
+    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_ASKPASS="",
+               SSH_ASKPASS="", GIT_SSH_COMMAND=env.get("GIT_SSH_COMMAND") or "ssh -o BatchMode=yes")
+    return env
 
 
 def _no_window() -> dict:

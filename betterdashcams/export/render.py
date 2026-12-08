@@ -93,9 +93,10 @@ def has_filter(name: str) -> bool:
     if _filters is None:
         try:
             out = subprocess.run([require("ffmpeg"), "-hide_banner", "-filters"],
-                                 capture_output=True, text=True, errors="replace").stdout
+                                 capture_output=True, text=True, errors="replace",
+                                 timeout=30).stdout
             _filters = {ln.split()[1] for ln in out.splitlines() if len(ln.split()) > 2}
-        except (OSError, FFmpegError):
+        except (OSError, FFmpegError, subprocess.SubprocessError):
             _filters = set()
     return name in _filters
 

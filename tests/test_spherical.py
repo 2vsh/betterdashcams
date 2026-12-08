@@ -135,10 +135,11 @@ def test_viewer_flat_proxies(tmp_path, monkeypatch):
         assert (v["width"], v["height"]) == (1280, 720)
         assert any(s["codec_type"] == "audio" for s in info["streams"])
         assert seg.media.parent == tmp_path / "cache" / "flat360"
-    # Cached: a second call reuses the file.
+    # Cached: a second call reuses the file (same inode: not encoded again; its
+    # mtime is bumped so trim_proxies keeps recently watched clips).
     p = flat.segments[0].media
-    mtime = p.stat().st_mtime_ns
-    assert spherical.flat_proxy(a, "left") == p and p.stat().st_mtime_ns == mtime
+    ino = p.stat().st_ino
+    assert spherical.flat_proxy(a, "left") == p and p.stat().st_ino == ino
     # Ordinary footage is left alone.
     flat_clip = tmp_path / "x" / "2026_1204_165445_034264F.MP4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1",

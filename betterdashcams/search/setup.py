@@ -32,7 +32,10 @@ DISK_NOTE = (
 def has_nvidia() -> bool:
     if sys.platform == "darwin" or not shutil.which("nvidia-smi"):
         return False
-    r = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True)
+    try:  # nvidia-smi can hang when the driver is in a bad state
+        r = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
     return r.returncode == 0 and "GPU" in r.stdout
 
 
@@ -40,8 +43,8 @@ def driver_cuda() -> tuple[int, int] | None:
     """Newest CUDA version the installed NVIDIA driver supports, e.g. (12, 8)."""
     import re
     try:
-        out = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
-    except OSError:
+        out = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r"CUDA Version:\s*(\d+)\.(\d+)", out)
     return (int(m.group(1)), int(m.group(2))) if m else None

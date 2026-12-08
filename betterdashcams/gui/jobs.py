@@ -33,6 +33,12 @@ PROGRESS_RE = re.compile(r"^\s*\[(\d+)/(\d+)\]")
 
 QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
 
+# Memory bounds: a long ffmpeg or Whisper job can print a line every fraction of
+# a second for hours, and the app may stay open for days (auto-import, update
+# checks), so neither a job's log nor the list of finished jobs may grow forever.
+LOG_MAX_LINES = 20000  # same as the log view's block limit
+KEEP_FINISHED = 100  # older finished jobs are dropped from the Jobs panel
+
 
 def fmt_secs(sec: float | None) -> str:
     if sec is None:
@@ -53,8 +59,11 @@ def kill_tree(pid: int) -> bool:
     if not pid:
         return False
     if sys.platform == "win32":
-        r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:  # runs on the UI thread: never wait long for taskkill
+            r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                               timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError):
+            return False
         return r.returncode == 0
     import os
     import signal
@@ -113,6 +122,7 @@ class JobManager(QObject):
     changed = Signal(object)  # Job
     output = Signal(object, str)  # Job, line
     finished = Signal(object)  # Job
+    pruned = Signal()  # old finished jobs were dropped from ``jobs``
 
     def __init__(self, parent=None, max_parallel: int = 1, program: list[str] | None = None):
         super().__init__(parent)
@@ -192,8 +202,10 @@ class JobManager(QObject):
             proc.deleteLater()
             self.changed.emit(job)
             self.finished.emit(job)
-            if callable(job.on_finish):
-                job.on_finish(job)
+            on_finish, job.on_finish = job.on_finish, None  # don't keep its page alive
+            if callable(on_finish):
+                on_finish(job)
+            self._prune()
             self._pump()
 
         def error(err):
@@ -210,8 +222,20 @@ class JobManager(QObject):
         self.changed.emit(job)
         proc.start(self.program[0], self.program[1:] + job.args)
 
+    def _prune(self) -> None:
+        finished = [j for j in self.jobs if j.state not in (QUEUED, RUNNING)]
+        if len(finished) <= KEEP_FINISHED:
+            return
+        drop = {id(j) for j in finished[:len(finished) - KEEP_FINISHED]}
+        self.jobs = [j for j in self.jobs if id(j) not in drop]
+        self.pruned.emit()
+
     def _line(self, job: Job, line: str) -> None:
         job.log.append(line)
+        if len(job.log) > LOG_MAX_LINES:
+            # Keep the command line, drop the oldest output in one go (not per line).
+            cut = len(job.log) - LOG_MAX_LINES + LOG_MAX_LINES // 10
+            job.log[1:cut + 1] = [f"… {cut:,} older lines dropped …"]
         job.last_line = line.strip()
         m = PROGRESS_RE.match(line)
         if m:
@@ -273,6 +297,7 @@ class JobsPanel(QWidget):
 
         manager.changed.connect(self._update)
         manager.output.connect(self._append)
+        manager.pruned.connect(self._rebuild)
         self._update_summary()
 
     def selected(self) -> Job | None:
@@ -340,9 +365,17 @@ class JobsPanel(QWidget):
 
     def _clear(self) -> None:
         self.manager.jobs = [j for j in self.manager.jobs if j.state in (QUEUED, RUNNING)]
+        self._rebuild()
+
+    def _rebuild(self) -> None:
+        """Refill the table from ``manager.jobs`` (after jobs were removed)."""
+        keep = self.selected()
         self.table.setRowCount(0)
         self.rows.clear()
         for j in self.manager.jobs:
             self._update(j)
-        self.log.clear()
+        if keep is not None and keep.id in self.rows:
+            self.select(keep)
+        else:
+            self.log.clear()
         self._update_summary()

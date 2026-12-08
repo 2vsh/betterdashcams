@@ -188,7 +188,7 @@ class TimelineBar(QWidget):
         top = RULER_H + 2
         sh = SPEED_H - 4
         if self.data.speed:
-            vmax = max(60.0, max(v for _, v in self.data.speed) * 1.1)
+            vmax = max(60.0, (self.data.top_speed or 0.0) * 1.1)  # cached: repaints 25/s
             p.setPen(QPen(faint, 1, Qt.DotLine))
             for mark in (50, 100, 150):
                 if mark < vmax:

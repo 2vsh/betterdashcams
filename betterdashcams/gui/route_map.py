@@ -3,6 +3,7 @@ event dots and where the car is now. Click the route to jump there."""
 
 from __future__ import annotations
 
+import bisect
 import math
 
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -23,6 +24,7 @@ class RouteMap(QWidget):
         self.lanes: list[str] = []
         self.setMinimumSize(160, 140)
         self._pts: list[tuple[float, QPointF]] = []
+        self._ts: list[float] = []
 
     def set_data(self, data: TripData) -> None:
         self.data = data
@@ -55,12 +57,19 @@ class RouteMap(QWidget):
         for f, x, y in zip(fixes, xs, ys):
             self._pts.append((f.t, QPointF(ox + (x - x0) / span * side,
                                            oy - (y - y0) / span * side)))
+        self._pts.sort(key=lambda p: p[0])  # already sorted after TripData.finish()
+        self._ts = [t for t, _ in self._pts]
         self._size = (self.width(), self.height())
 
     def _point_at(self, t: float) -> QPointF | None:
         if not self._pts:
             return None
-        best = min(self._pts, key=lambda p: abs(p[0] - t))
+        # Binary search: this runs for every pin on every repaint, 25 times a
+        # second while playing; a scan of the whole route each time froze the
+        # player on long trips with many events.
+        i = bisect.bisect_left(self._ts, t)
+        near = [j for j in (i - 1, i) if 0 <= j < len(self._pts)]
+        best = min((self._pts[j] for j in near), key=lambda p: abs(p[0] - t))
         return best[1] if abs(best[0] - t) <= 3 else None
 
     def paintEvent(self, _ev) -> None:

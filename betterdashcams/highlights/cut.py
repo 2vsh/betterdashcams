@@ -14,8 +14,13 @@ GAP_TOLERANCE_S = 2.0
 
 
 def probe_duration(path, ffprobe: str = "ffprobe") -> float:
-    r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
-                        "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    from ..ffmpeg import PROBE_TIMEOUT_S
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
+                            "-of", "csv=p=0", str(path)], capture_output=True, text=True,
+                           timeout=PROBE_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return NOMINAL_CLIP_S
     try:
         return float(r.stdout.strip())
     except ValueError:

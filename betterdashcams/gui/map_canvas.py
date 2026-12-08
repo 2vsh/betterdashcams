@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import colorsys
 import math
+import weakref
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -95,7 +96,11 @@ class MapCanvas(QWidget):
         # While the page reads GPS: (title, detail, fraction 0..1 or None).
         # Drawn as a small card instead of the "no routes" hint.
         self.busy: tuple[str, str, float | None] | None = None
-        self._unit: dict[int, list[tuple[float, float]]] = {}
+        # Projected points per route. Weak keys: an entry goes when its route
+        # does (a reload makes new ones), so old reloads don't pile up and a
+        # reused id() can't draw another trip's line.
+        self._unit: weakref.WeakKeyDictionary[TripRoute, list[tuple[float, float]]] = \
+            weakref.WeakKeyDictionary()
         self._screen: list[tuple[float, float, TripRoute, RoutePoint]] = []
         self._drag_from: QPointF | None = None
         self._drag_center = (self.cx, self.cy)
@@ -108,8 +113,8 @@ class MapCanvas(QWidget):
         self.routes = routes
         self.events = events
         for r in routes:
-            if id(r) not in self._unit:
-                self._unit[id(r)] = [to_unit(p.lat, p.lon) for p in r.points]
+            if r not in self._unit:
+                self._unit[r] = [to_unit(p.lat, p.lon) for p in r.points]
         if self.selected is not None and self.selected not in routes:
             self.selected = None
             self.cursor = None
@@ -240,7 +245,7 @@ class MapCanvas(QWidget):
         """Screen-space runs of points for one route (pen lifted at gaps),
         thinned to one point per ~2 px."""
         runs: list[list[tuple[QPointF, RoutePoint]]] = []
-        units = self._unit.get(id(r)) or []
+        units = self._unit.get(r) or []
         last_t = None
         last_pt = None
         cur: list = []
