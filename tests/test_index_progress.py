@@ -11,6 +11,8 @@ import pytest
 
 from betterdashcams.search.progress import IndexProgress
 
+_KEEP = []  # a JobManager that ran a QProcess must outlive the test (GC crashes later GUI tests)
+
 LINES = [
     "Finding clips in /Volumes/Untitled...",
     "Downloading google/siglip2-base-patch16-384: 812 / 1,503 MB (54%), 1:12",
@@ -127,6 +129,7 @@ def test_gui_shows_index_progress_and_quit_warning(tmp_path, monkeypatch):
     fake = tmp_path / "fakebdc.py"
     fake.write_text("import time\nfor l in %r:\n    print(l, flush=True)\ntime.sleep(30)\n" % LINES)
     ctx = AppContext()
+    _KEEP.append(ctx)
     ctx.jobs.program = [sys.executable, str(fake)]
     ctx.card = str(tmp_path)
     page = SearchPage(ctx)
