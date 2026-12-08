@@ -268,7 +268,7 @@ class ViewerPage(Page):
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._lanes_changed)
             self.lane_boxes[lane] = cb
-            frow.addSpacing(10)
+            frow.addSpacing(4)  # the row is near the 1280 px width budget
             frow.addWidget(cb)
         frow.addStretch(1)
         for text, tip, fn in (("−", "Zoom out (-)", lambda: self.bar.zoom(1.5)),

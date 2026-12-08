@@ -122,7 +122,7 @@ class MapPage(Page):
             cb.setChecked(lane not in hidden)
             cb.toggled.connect(self._refilter)
             self.lane_boxes[lane] = cb
-            f3.addSpacing(10)
+            f3.addSpacing(8)
             f3.addWidget(cb)
         f2.addWidget(QLabel("Colour"))
         self.color_box = QComboBox()
