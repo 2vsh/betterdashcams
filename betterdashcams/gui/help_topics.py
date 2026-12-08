@@ -222,7 +222,7 @@ time, average and top speed, hard brakes and locked clips.
   trips. Below it: minutes at each speed and moving time by hour of day.
 * The tables list periods, every trip and every hard brake. **Double-click** a
   hard brake to watch it in the Trip Viewer.
-* Switch **km / miles** and the **hard-brake threshold** (default 0.35 g).
+* Switch **km / miles** and the **hard-brake threshold** (default 0.45 g).
 
 Only imported footage counts (see *Import*), only drive clips, and one camera
 per trip. GPS glitches are filtered out and short gaps (tunnels) are bridged.
@@ -307,7 +307,7 @@ Finds moments worth a look and cuts a 20 second clip around each one
 
 | Signal | From | Score |
 | --- | --- | --- |
-| Hard braking (0.35 g over 2 s) | GPS speed in each clip | 3 |
+| Hard braking (0.45 g over 2 s) | GPS speed in each clip | 3 |
 | Keyword (e.g. *watch out*) | transcripts | 2 |
 | Locked clip | the camera's `RO` folder | 2 |
 | Loud spike (honk, shout, bang) | audio | 1 to 2.5 |

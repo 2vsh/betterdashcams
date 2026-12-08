@@ -86,7 +86,7 @@ class StatsPage(Page):
         self.brake_spin.setSuffix(" g")
         self.brake_spin.setValue(float(s.value("stats/brake_g", core.HARD_BRAKE_G)))
         self.brake_spin.setToolTip("Deceleration (from GPS speed, over 2 s, from 20 km/h or more) "
-                                   "that counts as a hard brake. 0.35 g is a firm stop; 0.5 g+ "
+                                   "that counts as a hard brake. Below 0.45 g is a firm stop; 0.6 g+ "
                                    "is an emergency stop.")
         row.addWidget(self.brake_spin)
         self.reload_btn = QPushButton("Reload")

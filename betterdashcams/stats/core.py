@@ -38,7 +38,7 @@ STEP_S = 5.0                # fixes further apart than this are a gap
 BRIDGE_S = 120.0            # bridge gaps up to this long (tunnels) with a straight line
 MOVING_KMH = 5.0            # above this the car is moving
 STILL_KMH = 3.0             # both ends below this: GPS drift, not distance
-HARD_BRAKE_G = 0.35
+HARD_BRAKE_G = braking.HARD_BRAKE_G
 SPEED_BUCKET_KMH = 10
 SPEED_BUCKETS = 16          # 0-10 ... 140-150, 150+
 KM_PER_MI = 1.609344
@@ -310,22 +310,15 @@ def trip_stats(index: int, camera: str, clips: list, points: dict[str, list],
             _bucket(ts, v, dt, clips[a.clip].start, a.into)
     ts.distance_km = dist / 1000
 
-    # Hard braking on a per-second track of the whole trip rebuilt from the
-    # clean fixes (so a stop across a clip boundary is still found).
-    if fixes:
-        n = int(round(fixes[-1].t)) + 1
-        track = [gps.GpsFix(i, None, False, None, None, None, None) for i in range(n)]
-        for f in fixes:
-            i = int(round(f.t))
-            if f.kmh is not None:
-                track[i] = gps.GpsFix(i, None, True, f.lat, f.lon, f.kmh, None)
-        starts = [0.0]
-        for d in ts.durations[:-1]:
-            starts.append(starts[-1] + d)
-        for e in braking.detect_braking(track, brake_g):
-            ci = max(0, bisect.bisect_right(starts, e.offset) - 1)
-            ts.brakes.append(Brake(clips[ci].id, e.offset - starts[ci], e.offset,
-                                   float(e.extra.get("g", 0.0)), e.detail))
+    # Hard braking over the whole trip (so a stop across a clip boundary is
+    # still found): the same detector and input as the Map and Trip Viewer.
+    starts = [0.0]
+    for d in ts.durations[:-1]:
+        starts.append(starts[-1] + d)
+    for e in braking.detect_trip_braking([(f.t, f.kmh) for f in fixes], brake_g):
+        ci = max(0, bisect.bisect_right(starts, e.offset) - 1)
+        ts.brakes.append(Brake(clips[ci].id, e.offset - starts[ci], e.offset,
+                               float(e.extra.get("g", 0.0)), e.detail))
     return ts
 
 

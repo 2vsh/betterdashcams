@@ -60,6 +60,7 @@ class ViewerPage(Page):
         self._speech: list[Marker] = []
         self._speech_t: list[float] = []
         self._gen = 0
+        self._events_loading = False  # GPS/transcripts/highlights still being read
         self._pending_seek: tuple[str, float] | None = None  # (clip, offset) once loaded
         s = ctx.settings
 
@@ -514,10 +515,14 @@ class ViewerPage(Page):
         hfile = self._highlights_file()
         gen = self._gen
         self._show_source("<i>reading GPS, transcripts, highlights…</i>")
+        # Until they're read the lanes say "…", not a misleading "(0)".
+        self._events_loading = True
+        self._refresh_table()
 
         def done(data: TripData):
             if gen != self._gen or tl is not self.tl:
                 return
+            self._events_loading = False
             self.data = data
             self._merge_external(refresh=False)
             self._speech = [m for m in data.markers if m.lane == "speech"]
@@ -531,9 +536,18 @@ class ViewerPage(Page):
                                                      "</span>" if notes else "") if x))
             self._on_position(self.player.current_time() if self.player else self.bar.t)
 
+        def stopped():   # cancelled in the Jobs dock: show what's there again
+            if gen == self._gen and tl is self.tl:
+                self._events_loading = False
+                self._refresh_table()
+
+        def fail(err: str):
+            stopped()
+            self._failed(gen, err)
+
         self.ctx.jobs.run_task("Read trip events for the Trip Viewer",
-                               lambda _t: load_trip_data(tl, tdir, hfile), done,
-                               lambda err: self._failed(gen, err), key="viewer-data")
+                               lambda _t: load_trip_data(tl, tdir, hfile), done, fail,
+                               key="viewer-data", on_cancel=stopped)
 
     def _merge_external(self, refresh: bool = True) -> None:
         """Swap in the markers other pages added (search hits etc.)."""
@@ -665,8 +679,10 @@ class ViewerPage(Page):
                          seg.name if seg else ""])
         self.table.set_rows(rows, self.visible)
         counts = self.data.lane_counts()
+        loading = self._events_loading
         for lane, cb in self.lane_boxes.items():
-            cb.setText(f"{LANE_LABELS[lane]} ({counts[lane]})")
+            cb.setText(f"{LANE_LABELS[lane]} (…)" if loading and not counts[lane]
+                       else f"{LANE_LABELS[lane]} ({counts[lane]})")
         self.table_label.setText(f"{len(self.visible)} events shown of {len(self.data.markers)}"
                                  " · double-click to jump")
 

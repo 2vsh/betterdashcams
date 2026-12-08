@@ -95,7 +95,7 @@ def test_combined_without_sidecar_uses_name(tmp_path):
 
 def test_load_trip_data_merges_every_source(tmp_path):
     m = tmp_path / "Movie"
-    speeds = [60] * 10 + [45, 30, 15, 10] + [10] * 6
+    speeds = [60] * 10 + [42, 24, 10, 8] + [8] * 6
     clips = [fake_clip(m / "2026_1204_165410_000001F.MP4", 20, speeds),
              fake_clip(m / "RO" / "2026_1204_165430_000002F.MP4", 20)]
     clips[1].locked = True

@@ -272,7 +272,7 @@ def build_routes(
     kinds: Iterable[str] = ("drive", "parking"),
     highlights: Iterable[str | os.PathLike] = (),
     extra_markers: Iterable[dict] = (),
-    brake_g: float = 0.35,
+    brake_g: float = braking.HARD_BRAKE_G,
     source: GpsSource | None = None,
     progress: ProgressFn | None = None,
     first: Callable[[Trip], bool] | None = None,
@@ -323,11 +323,10 @@ def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=N
         done += len(trip.clips) - len(tclips)
         route = TripRoute(trip.index, cam, trip.kind, [], [], [])
         offset = 0.0
-        brakes: list[tuple[int, list]] = []
         for c in tclips:
             done += 1
             report(done, total, f"Reading GPS: {done:,} / {total:,} clips ({c.path.name})")
-            entry = source.get(c, brake_g)
+            entry = source.get(c)  # its per-clip "brake" is unused: see below
             since_save += 1
             if since_save >= SAVE_EVERY:
                 since_save = 0
@@ -345,7 +344,6 @@ def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=N
                 route.gps_clips += 1
             for i, lat, lon, kmh in fixes:
                 route.points.append(RoutePoint(offset + i, lat, lon, kmh, ci, float(i)))
-            brakes += [(ci, b) for b in entry.get("brake", [])]
             offset += dur
         if not route.clips:
             continue
@@ -353,8 +351,13 @@ def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=N
         # versions): one bad fix would draw a line across an ocean.
         route.points, route.dropped = gps.drop_glitches(route.points, lambda p: (p.t, p.lat, p.lon))
         _stats(route)
-        for ci, (off, g, detail, score) in brakes:
-            _pin(route, ci, off, "brake", f"brake {g:.2f} g", detail, score)
+        # Braking over the whole trip: the same detector and input as the Trip
+        # Viewer and Stats, so all three show the same brakes.
+        for e in braking.detect_trip_braking([(p.t, p.kmh) for p in route.points], brake_g):
+            ci = max(0, bisect.bisect_right(route.offsets, e.offset) - 1)
+            g = float(e.extra.get("g", 0.0))
+            _pin(route, ci, e.offset - route.offsets[ci], "brake", braking.brake_label(g),
+                 e.detail, e.score)
         _pin_locked(route)
         routes.append(route)
         if on_route is not None:
