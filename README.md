@@ -84,8 +84,8 @@ Every installer:
    Linux).
 
 Only an up-to-date NVIDIA driver is needed for the GPU, not the CUDA Toolkit.
-Macs transcribe on the CPU. Re-run the installer after updating the code; it is
-safe to run more than once.
+Macs transcribe on the CPU. The installer is safe to run more than once.
+Updates install themselves (see [Updates](#updates)).
 
 **Manual install:** Python 3.10+, FFmpeg on your PATH, then
 `pip install -e '.[transcribe,gui]'` (add `,gpu` for an NVIDIA card).
@@ -516,6 +516,39 @@ bdc library-index -l ~/Dashcam                # read GPS of library clips not in
 
 The library can also be set with the `BDC_LIBRARY` environment variable.
 
+## Updates
+
+The app keeps itself in step with the `main` branch on GitHub. It checks at
+start and every 6 hours; the **Updates** page shows the version you run, the
+newest commit on `main`, and every new commit (date, author, message). An
+orange **⬆ Update available** button appears in the status bar when there is
+one.
+
+![Updates: the version you run, the newest on main, and every new commit](docs/screenshots/updates.png)
+
+| Installed with | How it updates |
+| --- | --- |
+| `git clone` + installer | `git fetch` and a fast-forward of `main`. Never while you have local edits, other commits, or another branch checked out: the page says why it held back. |
+| **Code → Download ZIP** + installer | Downloads the ZIP of the newest commit and copies it over the folder (your `.venv` and own files stay). The first update can't know which version you had, so it also reinstalls the dependencies. |
+| The ready-made app | Downloads the newest `nightly` build (made from `main` each night it changed) and swaps it in when you close the app. Commits not built yet are marked *not yet*. |
+
+For source installs the Python packages are reinstalled (with uv, keeping the
+extras you have) whenever `pyproject.toml` changed. The new version starts the
+next time you open the app, or click **Restart now**.
+
+**When there's an update:** *Install updates automatically* (default; never
+while a job is running), *Tell me, I'll click Update*, or *Don't check*.
+
+```sh
+bdc update           # install what's new
+bdc update --check   # only list it (exit code 10 = an update is available)
+bdc update --json
+```
+
+`BDC_NO_UPDATE_CHECK=1` turns the automatic check off. Checks use GitHub's
+public API (60 per hour per network without a token; `BDC_GITHUB_TOKEN` raises
+that).
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -530,6 +563,7 @@ The library can also be set with the `BDC_LIBRARY` environment variable.
 | macOS won't open `install.command` | Right-click it → Open the first time (it is not signed). |
 | macOS says the app "can't be opened" | System Settings → Privacy & Security → **Open Anyway** (the app is not notarized). |
 | Install transcription / event search fails in the app | Run `bdc extras reset`, then press the Install button again. |
+| Updates page: "can't install by itself" | A git checkout with local edits, extra commits or another branch. Commit/stash and switch to `main`, or update by hand with `git pull`. |
 
 ## For developers
 

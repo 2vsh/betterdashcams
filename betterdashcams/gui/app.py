@@ -110,6 +110,15 @@ class MainWindow(QMainWindow):
 
         # ------------------------------------------------------ status bar
         self.env_label = QLabel(self._env_text())
+        # "Update available / installed" notice from the Updates page; click to open it.
+        self.update_btn = QToolButton()
+        self.update_btn.setAutoRaise(True)
+        self.update_btn.setStyleSheet("color: #d08a00; font-weight: bold;")
+        self.update_btn.setToolTip("Open the Updates page")
+        self.update_btn.clicked.connect(lambda: self.show_page("Updates"))
+        self.update_btn.hide()
+        self.ctx.update_notice.connect(self._update_notice)
+        self.statusBar().addPermanentWidget(self.update_btn)
         self.statusBar().addPermanentWidget(self.jobs_btn)
         self.statusBar().addPermanentWidget(self.env_label)
         self.ctx.status.connect(lambda msg: self.statusBar().showMessage(msg))
@@ -175,6 +184,10 @@ class MainWindow(QMainWindow):
         fp = "ffprobe ✓" if shutil.which("ffprobe") else "<span style='color:#c33'>ffprobe missing</span>"
         py = f"Python {sys.version_info.major}.{sys.version_info.minor}"
         return f"{ff} · {fp} · {py}"
+
+    def _update_notice(self, text: str) -> None:
+        self.update_btn.setText(f"⬆ {text}" if text else "")
+        self.update_btn.setVisible(bool(text))
 
     def _tick(self) -> None:
         for job in self.ctx.jobs.running():
@@ -265,6 +278,9 @@ class MainWindow(QMainWindow):
             for job in active:
                 self.ctx.jobs.cancel(job)
         self.save_layout()
+        for page in self.pages:
+            if hasattr(page, "install_on_quit"):
+                page.install_on_quit()
         event.accept()
 
 

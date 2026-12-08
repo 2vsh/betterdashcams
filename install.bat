@@ -248,7 +248,7 @@ echo     bdc index E:\        then   bdc search "a cyclist at night"
 echo.
 echo  ^(E:\ is your SD card's drive letter.^) The first transcription downloads
 echo  the Whisper model ^(a few hundred MB^). With an RTX card, try --model large-v3.
-echo  To update later: git pull, then run install.bat again.
+echo  Updates: the app checks GitHub main by itself - see its Updates page, or run: bdc update
 exit /b 0
 
 :fail

@@ -299,6 +299,15 @@ def main() -> int:
         settle(app, 1.0)
         save(win, out, "stats")
 
+    # ---------------------------------------------------------------- Updates
+    if "Updates" in page:
+        up = page["Updates"]
+        win.show_page("Updates")
+        up.mode.setCurrentIndex(up.mode.findData("notify"))  # so it doesn't install anything
+        up._checked(updates_demo_status(), auto=False)
+        settle(app, 0.5)
+        save(win, out, "updates")
+
     # ---------------------------------------------------------------- Help
     win.show_page("Trip Viewer")
     win.show_help()
@@ -308,6 +317,29 @@ def main() -> int:
     win.close()
     report_shot(paths, library, work, out)
     return 0
+
+
+def updates_demo_status():
+    """A git install a few commits behind main, from the real commit history
+    (made-up commits when GitHub can't be reached)."""
+    import time as _time
+
+    from betterdashcams import updater
+    st = updater.Status(kind="git", root=str(ROOT), branch="main", checked_at=_time.time())
+    try:
+        recent = [updater._api_commit(c) for c in
+                  updater._api(f"repos/{updater.REPO}/commits?sha=main&per_page=8")]
+        base, head = recent[-1], recent[0]
+        st.behind, st.commits, st.files = updater._compare(base.sha, head.sha)
+    except updater.UpdateError:
+        base = updater.Commit("a" * 40, "2026-12-05T10:00:00Z", "Jace", "Older version")
+        head = updater.Commit("b" * 40, "2026-12-07T10:00:00Z", "Jace", "Newer version")
+        st.behind, st.commits, st.files = 1, [head], ["betterdashcams/cli.py"]
+    st.current, st.current_date, st.current_message = base.sha, base.date, base.message
+    st.latest = st.target = head.sha
+    st.latest_date = head.date
+    st.deps_changed = "pyproject.toml" in st.files
+    return st
 
 
 def report_shot(paths: dict, library: Path, work: Path, out: Path) -> None:
