@@ -163,7 +163,7 @@ def load_trip_data(
     transcripts: str | Path | None = None,
     highlights: str | Path | None = None,
     keyword_pattern: re.Pattern | None = None,
-    brake_g: float = 0.35,
+    brake_g: float = braking.HARD_BRAKE_G,
     progress: Callable[[int, int], None] | None = None,
 ) -> TripData:
     """Read GPS, transcripts and highlights for every clip of ``tl``.
@@ -174,6 +174,7 @@ def load_trip_data(
     pattern = keyword_pattern or keywords.compile_keywords(keywords.DEFAULT_KEYWORDS)
     tdir = Path(transcripts) if transcripts and Path(transcripts).is_dir() else None
     gps_stems: set[str] = set()
+    trip_speed: list[tuple[float, float | None]] = []  # (trip s, km/h) of the whole trip
     n = len(tl.segments)
 
     for i, seg in enumerate(tl.segments):
@@ -208,13 +209,8 @@ def load_trip_data(
                 if f.valid and f.index <= limit and f.lat is not None and f.lon is not None:
                     data.fixes.append(Fix(seg.offset + f.index, f.speed_kmh, f.lat, f.lon,
                                           f.bearing, f.utc))
-            for j, v in enumerate(braking.smooth_speed(track)):
-                if v is not None and j <= limit:
-                    data.speed.append((seg.offset + j, v))
-            for ev in braking.detect_braking(track, brake_g):
-                data.markers.append(Marker(seg.offset + ev.offset, "brake",
-                                           f"brake {ev.extra.get('g', 0):.2f} g", ev.detail,
-                                           score=ev.score))
+                if f.valid and f.index <= limit:
+                    trip_speed.append((seg.offset + f.index, f.speed_kmh))
         # ---- transcripts
         if tdir is not None:
             doc = keywords.load_sidecar(tdir, seg.stem)
@@ -231,6 +227,17 @@ def load_trip_data(
                     word = ev.extra.get("keyword", "")
                     data.markers.append(Marker(seg.offset + ev.offset, "words",
                                                f"“{word}”", ev.detail, score=1))
+
+    # ---- speed curve and hard braking, over the whole trip: the same detector
+    # and input as the Map and Stats (a stop across two clips is found too).
+    trip_speed.sort(key=lambda p: p[0])
+    track = braking.trip_track(trip_speed)   # one sample per trip second
+    data.speed = [(float(j), v) for j, v in enumerate(braking.smooth_speed(track))
+                  if v is not None]
+    for ev in braking.detect_braking(track, brake_g):
+        g = float(ev.extra.get("g", 0.0))
+        data.markers.append(Marker(ev.offset, "brake", braking.brake_label(g), ev.detail,
+                                   score=ev.score))
 
     # ---- highlights.json
     hfile = None

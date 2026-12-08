@@ -368,7 +368,7 @@ before, 10 s after; stream copy, so fast and lossless).
 
 | Signal | How it is found | Score |
 | --- | --- | --- |
-| Hard braking | GPS speed drops 0.35 g over 2 s (single-second GPS dropouts ignored) | 3 |
+| Hard braking | GPS speed drops 0.45 g or more over 2 s (single-second GPS dropouts ignored); labelled hard, or emergency from 0.6 g | 3 |
 | Keyword | a word like "watch out" in the transcripts | 2 |
 | Locked clip | the camera moved it to `RO/` after a bump or the lock button | 2 |
 | Loud spike | honk, shout or bang: 15 dB over the clip's road noise and at least -18 dBFS | 1 to 2.5 |

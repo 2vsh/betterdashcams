@@ -223,6 +223,11 @@ def test_map_page_filters_and_opens_viewer(app, tmp_path, cache, monkeypatch):
     assert wait(app, lambda: viewer.tl is not None and viewer.tl.start is not None
                 and viewer.tl.start.hour == 17)
     assert wait(app, lambda: abs(viewer._now() - (brake.into - 3.0)) < 1.5)
+    # ... and shows the same brake as the map, at the same trip time and label.
+    assert wait(app, lambda: viewer.data.lane_counts()["brake"] == 1), viewer.source_label.text()
+    mark = next(m for m in viewer.data.markers if m.lane == "brake")
+    assert abs(mark.t - (brake.route.offsets[brake.clip] + brake.into)) < 0.01
+    assert mark.label == brake.label and mark.label.startswith("emergency brake")
     win.close()
 
 

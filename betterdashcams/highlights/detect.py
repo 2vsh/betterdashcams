@@ -20,7 +20,7 @@ LOCKED_BONUS = 2.0   # added when a moment falls inside a clip the camera locked
 
 @dataclass
 class Settings:
-    brake_g: float = 0.35
+    brake_g: float = braking.HARD_BRAKE_G
     brake_window_s: int = 2
     brake_min_kmh: float = 20.0
     loud_min_db: float = -18.0

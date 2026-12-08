@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from ..clips import filter_clips, scan_card
+from . import braking
 from . import cut as cutter
 from .detect import Settings, find_moments
 from .keywords import DEFAULT_KEYWORDS, compile_keywords
@@ -45,8 +46,8 @@ def add_parser(sub) -> None:
     p.add_argument("--post", type=float, default=10.0, help="seconds kept after a moment (default 10)")
     p.add_argument("--max-length", type=float, default=60.0,
                    help="longest highlight clip in seconds (default 60)")
-    p.add_argument("--brake-g", type=float, default=0.35,
-                   help="deceleration that counts as hard braking, in g (default 0.35)")
+    p.add_argument("--brake-g", type=float, default=braking.HARD_BRAKE_G,
+                   help="deceleration that counts as hard braking, in g (default %(default)s)")
     p.add_argument("--loud-db", type=float, default=-18.0,
                    help="minimum loudness of a spike in dBFS (default -18)")
     p.add_argument("--loud-over", type=float, default=15.0,

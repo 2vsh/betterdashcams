@@ -210,6 +210,8 @@ def test_viewer_takes_markers_from_other_pages(app, tmp_path):
     win.ctx.add_timeline_markers([{"kind": "search", "label": "dog", "time": "2026-12-04T12:54:20"}])
     assert [m.label for m in page.visible if m.lane == "search"] == ["dog"]
     page._load_data()  # reloading events keeps them
+    # While they're read the lanes say "…" rather than a misleading "(0)".
+    assert page.lane_boxes["brake"].text().endswith("(…)")
     assert wait(app, lambda: "reading" not in page.source_label.text())
     assert page.data.lane_counts()["search"] == 1
     win.ctx.clear_timeline_markers()

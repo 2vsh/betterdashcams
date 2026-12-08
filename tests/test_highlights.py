@@ -49,9 +49,38 @@ def test_braking_ignores_single_sample_dropouts():
 
 
 def test_braking_finds_hard_stop():
-    ev = braking.detect_braking(_track([60, 60, 60, 45, 30, 20, 15, 15, 15]))
-    assert len(ev) == 1 and ev[0].kind == "braking" and ev[0].extra["g"] > 0.35
+    ev = braking.detect_braking(_track([60, 60, 60, 42, 24, 12, 8, 8, 8]))
+    assert len(ev) == 1 and ev[0].kind == "braking" and ev[0].extra["g"] >= braking.HARD_BRAKE_G
+    assert ev[0].extra["level"] == "hard" and ev[0].detail.startswith("hard: ")
     assert 2 <= ev[0].offset <= 5
+
+
+def test_firm_stop_is_not_a_hard_brake():
+    """About 0.36 g (12-13 km/h lost each second): a quick but ordinary stop.
+    Counted as hard before; still found when asked for firm stops."""
+    firm = [100, 100, 98, 94, 87, 80, 70, 58, 45, 32, 19, 8, 3, 0, 0]
+    assert braking.detect_braking(_track(firm)) == []
+    ev = braking.detect_braking(_track(firm), min_g=0.30)
+    assert len(ev) == 1 and ev[0].extra["level"] == "firm"
+    assert 0.33 < ev[0].extra["g"] < braking.HARD_BRAKE_G
+
+
+def test_brake_levels():
+    assert braking.brake_level(0.36) == "firm"
+    assert braking.brake_level(braking.HARD_BRAKE_G) == "hard"
+    assert braking.brake_level(0.7) == "emergency"
+    assert braking.brake_label(0.5) == "hard brake 0.50 g"
+
+
+def test_trip_braking_spans_clips():
+    """A stop that starts at the end of one clip and ends in the next is found
+    once, at trip time, on the same 1 s grid whatever the clip offsets."""
+    clip1 = [(float(t), 80.0) for t in range(59)] + [(59.0, 64.0)]
+    clip2 = [(59.8 + t, v) for t, v in enumerate([38.0, 24.0, 12.0, 4.0, 0.0, 0.0])]
+    assert braking.detect_braking(_track([v for _t, v in clip1])) == []
+    assert braking.detect_braking(_track([v for _t, v in clip2])) == []
+    ev = braking.detect_trip_braking(clip1 + clip2)
+    assert len(ev) == 1 and 58 <= ev[0].offset <= 62
 
 
 def test_loud_spike_over_background():
