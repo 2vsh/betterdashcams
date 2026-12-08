@@ -182,6 +182,7 @@ def wait(app, cond, timeout=20):
 
 def test_map_page_filters_and_opens_viewer(app, tmp_path, cache, monkeypatch):
     monkeypatch.setenv("BDC_LIBRARY", str(tmp_path / "no-library"))
+    monkeypatch.setenv("BDC_GPS_READERS", "1")  # one at a time, so the order is testable
     from PySide6.QtCore import QDate
     from betterdashcams.gui.app import MainWindow
     from betterdashcams.gui.pages.map import MapPage
@@ -307,7 +308,8 @@ def test_build_routes_retargets_and_saves_as_it_goes(tmp_path, cache, monkeypatc
     with pytest.raises(Stop):
         build_routes(clips, progress=progress)
     reader = CachedGpsReader()
-    assert len(reader.clips) == 1
+    # The clip read plus whatever the parallel read-ahead had finished.
+    assert len(reader.clips) >= 1
 
 
 def test_run_task_jobs_dock(app):
@@ -348,6 +350,7 @@ def test_map_draws_trips_while_reading(app, tmp_path, cache, monkeypatch):
     """The read is a global job: trips appear as they're read, and changing the
     filters mid-read retargets it instead of restarting."""
     monkeypatch.setenv("BDC_LIBRARY", str(tmp_path / "no-library"))
+    monkeypatch.setenv("BDC_GPS_READERS", "1")  # one at a time, so the order is testable
     from PySide6.QtCore import QDate
     from betterdashcams.gui.app import MainWindow
     from betterdashcams.gui.pages.map import MapPage

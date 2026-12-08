@@ -582,6 +582,22 @@ bdc library-index -l ~/Dashcam                # read GPS of library clips not in
 
 The library can also be set with the `BDC_LIBRARY` environment variable.
 
+### Using several cores
+
+Per-clip work runs a few clips at a time, with results in the same order as
+one at a time:
+
+| Work | At once | Setting (`1` = one at a time) |
+|---|---|---|
+| Reading GPS for the Map and `bdc library-index` | up to 6 clips | `BDC_GPS_READERS` |
+| Highlights (audio decode + detectors) | up to 4 clips | `BDC_HIGHLIGHT_WORKERS` |
+| Import | the card is read as one stream while the previous file's copy is checked | `BDC_IMPORT_PIPELINE=0` turns the overlap off |
+| Audio-track check | reads the MP4 header, no `ffprobe` per clip | |
+
+The card is never read by more than one import thread, so an SD card sees one
+sequential read. Transcription and Event Search are limited by the GPU, not
+the number of threads.
+
 ## Updates
 
 The app keeps itself in step with the `main` branch on GitHub. It checks at

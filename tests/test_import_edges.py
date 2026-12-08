@@ -139,14 +139,14 @@ def test_file_still_growing_while_copied(tmp_path, monkeypatch):
 def test_unreadable_card_file_does_not_stop_the_rest(tmp_path, monkeypatch):
     card = card_with(tmp_path / "card", {f"{MOVIE}/{A}": b"a" * 1000,
                                          f"{MOVIE}/{B}": b"b" * 1000})
-    real = core.copy_verified
+    real = core.copy_part
 
     def flaky(src, dst, progress=None):
         if src.name == A:
             raise OSError(5, "Input/output error")
         return real(src, dst, progress)
 
-    monkeypatch.setattr(core, "copy_verified", flaky)
+    monkeypatch.setattr(core, "copy_part", flaky)
     res, lib = do_import(card, tmp_path / "lib")
     assert res.copied == 1 and res.status == "partial"
     assert len(res.errors) == 1 and A in res.errors[0]
