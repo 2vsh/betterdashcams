@@ -54,6 +54,7 @@ def item_from_video(path: str | Path) -> Item:
     meta = {"source": str(path), "kind": "combined" if side else "video", "locked": False}
     if side:
         meta.update(start=side.get("start"), camera=side.get("camera"), trip=side.get("trip"),
+                    trip_kind=side.get("kind"),
                     locked=any(c.get("locked") for c in side["clips"]),
                     clips=[{k: c.get(k) for k in ("file", "seq", "start", "offset", "duration", "locked")}
                            for c in side["clips"]])

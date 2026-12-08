@@ -180,4 +180,62 @@ def test_gui_search_page(card, tmp_path, monkeypatch):
     page.gallery.item(0).setSelected(True)
     page._add_to_timeline(page._selected())
     assert len(got) == 1 and got[0][0]["kind"] == "search" and len(ctx.timeline_markers) == 1
+
+    # Parking only: this card has no parking clips, so nothing matches and
+    # the status says how to index them.
+    page.scope_kind.setCurrentText("Parking only")
+    assert page._filters().parking is True
+    page.moments = [None]
+    page._search()
+    end = time.time() + 10
+    while time.time() < end and page.moments:
+        app.processEvents()
+    assert page.moments == [] and "Parking too" in page.status.text()
+    page._save_settings()
+    assert SearchPage(ctx).scope_kind.currentText() == "Parking only"
     QSettings().clear()
+
+
+def test_is_parking():
+    assert query.is_parking({"kind": "parking"})
+    assert not query.is_parking({"kind": "drive"})
+    assert query.is_parking({"kind": "combined", "trip_kind": "parking"})
+    assert not query.is_parking({"kind": "combined", "trip_kind": "drive"})
+    # Combined videos indexed before trip_kind was stored: judge by the clip names.
+    assert query.is_parking({"kind": "combined", "clips": [
+        {"file": "/c/DCIM/Movie/Parking/2026_1204_010000_000100PF.MP4"}]})
+    assert not query.is_parking({"kind": "combined", "clips": [
+        {"file": "/c/DCIM/Movie/2026_1204_010000_000100F.MP4"}]})
+    assert not query.is_parking({"kind": "video"})
+
+
+@needs_ffmpeg
+def test_parking_only_scope(tmp_path):
+    from betterdashcams.clips import scan_card
+    movie = tmp_path / "card" / "DCIM" / "Movie"
+    (movie / "Parking").mkdir(parents=True)
+    _video(movie / "2026_1204_125413_034200F.MP4", ["red"], secs_each=2)
+    _video(movie / "Parking" / "2026_1204_220000_034300PF.MP4", ["red"], secs_each=2)
+    idx_dir = tmp_path / "idx"
+    build.build(build.items_from_clips(scan_card(tmp_path / "card")), idx_dir, FakeEmbedder(),
+                log=lambda _: None)
+    idx = Index(idx_dir)
+
+    def stems(parking):
+        return {m.stem for m in query.search(idx, FakeEmbedder(), "red",
+                                             filters=query.Filters(parking=parking))}
+    assert stems(None) == {"2026_1204_125413_034200F", "2026_1204_220000_034300PF"}
+    assert stems(True) == {"2026_1204_220000_034300PF"}
+    assert stems(False) == {"2026_1204_125413_034200F"}
+
+
+def test_search_cli_parking_flags():
+    import argparse
+    from betterdashcams.search.command import add_parser
+    p = argparse.ArgumentParser()
+    add_parser(p.add_subparsers())
+    assert p.parse_args(["search", "x", "--parking-only"]).parking is True
+    assert p.parse_args(["search", "x", "--driving-only"]).parking is False
+    assert p.parse_args(["search", "x"]).parking is None
+    with pytest.raises(SystemExit):
+        p.parse_args(["search", "x", "--parking-only", "--driving-only"])

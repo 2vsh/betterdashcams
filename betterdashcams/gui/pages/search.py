@@ -31,6 +31,23 @@ def _pixmap(data: bytes | None) -> QPixmap:
     return pm
 
 
+# Scope choices: label, Filters.parking value, `bdc search` flag.
+SCOPE_KINDS = (("All clips", None, None), ("Parking only", True, "--parking-only"),
+               ("Driving only", False, "--driving-only"))
+
+
+def _parking_setting(index) -> bool | None:
+    try:
+        return SCOPE_KINDS[int(index)][1]
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _has_parking(index) -> bool:
+    from ...search.query import is_parking
+    return any(is_parking(src.meta) for src in getattr(index, "sources", None) or [])
+
+
 class SearchPage(Page):
     title = "Event Search"
     description = ("Type what you are looking for. A local image-text model compares it with "
@@ -140,6 +157,15 @@ class SearchPage(Page):
                                         "10 s (uses the Transcribe page's folder)")
         self.said = QLineEdit(placeholderText="only near speech matching… (regex)")
         self.said.setMaximumWidth(220)
+        # Which clips to search: (label, Filters.parking, CLI flag)
+        self.scope_kind = QComboBox()
+        for label, val, flag in SCOPE_KINDS:
+            self.scope_kind.addItem(label, val)
+        self.scope_kind.setToolTip("Parking only: clips the camera recorded in parking mode (P in the "
+                                   "file name, DCIM/Movie/Parking) and combined parking trips. "
+                                   "Parking clips are only indexed when 'Parking too' was ticked.")
+        self.scope_kind.setCurrentIndex(max(0, self.scope_kind.findData(
+            _parking_setting(s.value("search/scope_kind", None)))))
         self.combined = QLineEdit(placeholderText="all indexed footage")
         self.combined.setReadOnly(True)
         self.combined.setToolTip("Limit to one combined trip video; results also show the time "
@@ -155,6 +181,7 @@ class SearchPage(Page):
         for w in (self.braking, self.locked, self.use_transcripts, self.said):
             f.addWidget(w)
         f.addWidget(QLabel("Scope"))
+        f.addWidget(self.scope_kind)
         f.addWidget(self.combined, 1)
         f.addWidget(pick)
         f.addWidget(clear)
@@ -333,6 +360,7 @@ class SearchPage(Page):
         s.setValue("search/top", self.top.value())
         s.setValue("search/vlm", self.vlm.currentText())
         s.setValue("search/recheck_n", self.recheck_n.value())
+        s.setValue("search/scope_kind", self.scope_kind.currentIndex())
 
     def _index_args(self, paths: list[str]) -> list[str]:
         self._save_settings()
@@ -375,6 +403,7 @@ class SearchPage(Page):
             max_speed=None if self.max_speed.value() < 0 else float(self.max_speed.value()),
             braking_within=5.0 if self.braking.isChecked() else None,
             locked_only=self.locked.isChecked(),
+            parking=self.scope_kind.currentData(),
             said=self.said.text().strip() or None)
         if self.combined.text():
             f.stems = combined_stems(self.combined.text())
@@ -404,9 +433,13 @@ class SearchPage(Page):
             self.index, self.moments, secs = result
             self._stats()
             self._show()
-            self._set_status(f"“{query}”: {len(self.moments)} moments in {secs:.2f} s "
-                             f"({len(self.index):,} frames compared). Scores are cosine "
-                             f"similarity; compare them within one search, not across searches.")
+            msg = (f"“{query}”: {len(self.moments)} moments in {secs:.2f} s "
+                   f"({len(self.index):,} frames compared). Scores are cosine "
+                   f"similarity; compare them within one search, not across searches.")
+            if filters.parking and not self.moments and not _has_parking(self.index):
+                msg = ("No parking clips in the index. Tick 'Parking too' and press "
+                       "Index card, then search again.")
+            self._set_status(msg)
 
         def fail(err):
             self.search_btn.setEnabled(True)
@@ -442,6 +475,9 @@ class SearchPage(Page):
             args += ["--braking", "5"]
         if self.locked.isChecked():
             args.append("--locked-only")
+        flag = SCOPE_KINDS[self.scope_kind.currentIndex()][2]
+        if flag:
+            args.append(flag)
         if self.said.text().strip():
             args += ["--said", self.said.text().strip()]
         if self.combined.text():

@@ -24,12 +24,33 @@ car cars vehicle road street some any very near next into onto over under while 
 """.split())
 
 
+def is_parking(meta: dict) -> bool:
+    """True for a parking-mode clip, or a combined trip video made of them.
+
+    Card clips carry kind "parking"; combined videos carry the trip's kind
+    (``trip_kind``, from the `bdc combine` sidecar). Older index entries of
+    combined videos lack it, so fall back to the file names of their clips
+    (the camera marks parking clips with P / a Parking folder)."""
+    kind = meta.get("kind")
+    if kind in ("parking", "drive"):
+        return kind == "parking"
+    if meta.get("trip_kind"):
+        return meta["trip_kind"] == "parking"
+    clips = meta.get("clips") or []
+    if not clips:
+        return False
+    from ..clips import parse_name
+    parsed = [parse_name(c.get("file") or "") for c in clips]
+    return all(c is not None and c.parking for c in parsed)
+
+
 @dataclass
 class Filters:
     min_speed: float | None = None     # km/h, frames without GPS fail a speed filter
     max_speed: float | None = None
     braking_within: float | None = None  # seconds; only moments near a hard brake
     locked_only: bool = False
+    parking: bool | None = None        # True: parking clips only, False: driving only
     kinds: tuple[str, ...] | None = None  # "drive", "parking", "combined", "video"
     since: datetime | None = None
     until: datetime | None = None
@@ -191,6 +212,8 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
         if f.locked_only and not m.get("locked"):
             ok = False
         if f.kinds and m.get("kind") not in f.kinds:
+            ok = False
+        if f.parking is not None and is_parking(m) != f.parking:
             ok = False
         if f.stems is not None:
             names = ({s.stem, Path(s.path).stem}
