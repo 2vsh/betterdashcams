@@ -120,7 +120,7 @@ def test_installers_use_uv_with_pip_fallback():
     root = Path(__file__).resolve().parent.parent
     bat = (root / "install.bat").read_bytes().decode()
     assert "\n" not in bat.replace("\r\n", "")  # still CRLF throughout
-    sh = (root / "install.sh").read_text()
+    sh = (root / "install.sh").read_text(encoding="utf-8")
     for text in (bat, sh):
         assert "-m pip install --upgrade uv" in text
         assert "-m uv pip install --python" in text
@@ -131,7 +131,7 @@ def test_installers_can_run_unattended():
     """The README's agent prompt runs the installers with --yes and BDC_INSTALL_SEARCH."""
     root = Path(__file__).resolve().parent.parent
     bat = (root / "install.bat").read_bytes().decode()
-    sh = (root / "install.sh").read_text()
+    sh = (root / "install.sh").read_text(encoding="utf-8")
     assert 'if /i "%~1"=="--yes" set "BDC_INSTALL_YES=1"' in bat
     # every pause and the one question are skipped when unattended
     lines = bat.split("\r\n")
@@ -143,5 +143,5 @@ def test_installers_can_run_unattended():
             assert "BDC_INSTALL_YES" in line, f"line {i + 1} waits for input: {line}"
     assert "BDC_INSTALL_SEARCH" in bat and "BDC_INSTALL_SEARCH" in sh
     assert 'BDC_INSTALL_YES:-}" = 1 ] && ASSUME_YES=1' in sh
-    readme = (root / "README.md").read_text()
+    readme = (root / "README.md").read_text(encoding="utf-8")
     assert "install.bat --yes" in readme and "install.sh --yes" in readme
