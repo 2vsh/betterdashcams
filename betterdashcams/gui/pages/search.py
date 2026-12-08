@@ -7,11 +7,11 @@ import math
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QPushButton,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
     QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
@@ -127,6 +127,63 @@ class SearchPage(Page):
         self.stats = StatGrid(columns=5)
         self.layout_.addWidget(self.stats)
 
+        # Shown while the index is empty: says why Search can't work yet and
+        # offers the one button that fixes it.
+        self.empty_box = QFrame()
+        self.empty_box.setFrameShape(QFrame.StyledPanel)
+        self.empty_msg = QLabel()
+        self.empty_msg.setWordWrap(True)
+        self.empty_msg.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.empty_msg.setMinimumWidth(1)
+        self.empty_index_btn = QPushButton("Index card now")
+        self.empty_index_btn.clicked.connect(self._index_card)
+        self.empty_jobs_btn = QPushButton("Show Jobs")
+        self.empty_jobs_btn.clicked.connect(self._show_jobs)
+        eb = QHBoxLayout(self.empty_box)
+        eb.addWidget(self.empty_msg, 1)
+        eb.addWidget(self.empty_index_btn)
+        eb.addWidget(self.empty_jobs_btn)
+        self.empty_box.hide()
+        self.layout_.addWidget(self.empty_box)
+        self._index_job = None
+
+        # Live indexing progress, right on the page (the Jobs dock may be hidden).
+        self.prog_box = QFrame()
+        self.prog_box.setFrameShape(QFrame.StyledPanel)
+        self.prog_phase = QLabel()
+        self.prog_bar = QProgressBar()
+        self.prog_bar.setTextVisible(False)  # macOS draws no text inside; counts go beside it
+        self.prog_bar.setMinimumWidth(120)
+        self.prog_count = QLabel()
+        self.prog_detail = QLabel()
+        self.prog_detail.setWordWrap(True)
+        self.prog_detail.setMinimumWidth(1)
+        self.prog_detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.prog_cancel = QPushButton("Stop indexing")
+        self.prog_cancel.setToolTip("Clips finished so far stay indexed; Index card later "
+                                    "carries on with the rest.")
+        self.prog_cancel.clicked.connect(self._cancel_index)
+        prog_jobs = QPushButton("Log…")
+        prog_jobs.setToolTip("Show the Jobs panel with the full output")
+        prog_jobs.clicked.connect(self._show_jobs)
+        pt = QHBoxLayout()
+        pt.addWidget(self.prog_phase)
+        pt.addWidget(self.prog_bar, 1)
+        pt.addWidget(self.prog_count)
+        pt.addWidget(prog_jobs)
+        pt.addWidget(self.prog_cancel)
+        pl = QVBoxLayout(self.prog_box)
+        pl.addLayout(pt)
+        pl.addWidget(self.prog_detail)
+        self.prog_box.hide()
+        self.layout_.addWidget(self.prog_box)
+        self.progress = None          # IndexProgress of the job shown
+        self._reloaded_at = 0         # clips done when the index was last reloaded
+        self._tick = QTimer(self, interval=1000)
+        self._tick.timeout.connect(self._show_progress)
+        self.ctx.jobs.output.connect(self._job_output)
+        self.ctx.jobs.changed.connect(self._job_changed)
+
         # ----------------------------------------------------------- search
         self.query = QLineEdit(placeholderText="Describe the moment… " + EXAMPLES)
         self.query.returnPressed.connect(self._search)
@@ -216,6 +273,14 @@ class SearchPage(Page):
         sl.addLayout(r)
         self.layout_.addWidget(sbox)
 
+        # Right under the search box: at the bottom of the page it fell off
+        # shorter screens, so failed searches looked like nothing happened.
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setMinimumWidth(1)
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.layout_.addWidget(self.status)
+
         # ---------------------------------------------------------- results
         self.gallery = QListWidget()
         self.gallery.setViewMode(QListView.IconMode)
@@ -278,10 +343,6 @@ class SearchPage(Page):
         split.setSizes([900, 360])
         self.layout_.addWidget(split, 1)
 
-        self.status = QLabel()
-        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.layout_.addWidget(self.status)
-
         self._check_deps()
         self.refresh_index()
 
@@ -299,6 +360,7 @@ class SearchPage(Page):
         self.setup_btn.setText("Install event search" if miss else "Reinstall / update")
         for w in (self.index_btn, self.index_vid_btn, self.search_btn, self.recheck_btn):
             w.setEnabled(not miss)
+        self._show_progress()
 
     def _setup(self):
         self.ctx.jobs.submit("Install event search", ["search-setup"],
@@ -312,15 +374,69 @@ class SearchPage(Page):
             return
 
         def done(idx):
+            self._index_loading = False
             self.index = idx
             self._stats()
             if self.moments:
                 self._show()
 
+        def fail(e):
+            self._index_loading = False
+            self._set_status(f"Index: {e}")
+            self._update_empty()
+
+        self._index_loading = True
         self.ctx.jobs.run_task("Load search index", lambda _t: self.svc.load_index(d), done,
-                               lambda e: self._set_status(f"Index: {e}"), key="search-index")
+                               fail, key="search-index")
+
+    def _empty_reason(self) -> str | None:
+        """Why Search can't find anything yet, or None when the index has videos."""
+        if self.svc.missing():
+            return None  # the install note above already says what to do
+        if self.index is not None and len(self.index):
+            return None
+        if getattr(self, "_index_loading", False):
+            return None  # don't flash "nothing indexed" while the index is still being read
+        d = self.index_dir.path() or default_index_dir()
+        job = self._index_job or next(
+            (j for j in reversed(getattr(self.ctx.jobs, "jobs", []))
+             if j.title in ("Index for event search", "Index combined videos")), None)
+        if job is not None and job.state in ("queued", "running"):
+            return ""  # the progress box shows it; Search stays off until clips exist
+        if job is not None and job.state == "failed":
+            last = next((l for l in reversed(job.log) if l.strip()), "")
+            return (f"<span style='color:#c33'><b>Indexing failed.</b></span> {last}<br>"
+                    f"Open Jobs for the full log, or try again.")
+        card = self.ctx.card
+        where = f"the card ({card})" if card else "a card (pick it at the top first)"
+        return (f"<b>No clips indexed yet</b> in {d}, so Search has nothing to look through. "
+                f"Press <b>Index card now</b> to sample {where}; it runs as a job and can take "
+                f"a while the first time (the search model downloads, ~1.5 GB). "
+                f"Tick <b>Parking too</b> first to include parking clips.")
+
+    def _update_empty(self):
+        reason = self._empty_reason()
+        self.empty_box.setVisible(bool(reason))
+        if reason:
+            self.empty_msg.setText(reason)
+            job = self._index_job
+            self.empty_index_btn.setEnabled(job is None or job.state not in ("queued", "running"))
+            self.empty_index_btn.setText("Index card again" if job is not None and
+                                         job.state == "failed" else "Index card now")
+        empty = reason is not None
+        if not self.svc.missing():
+            self.search_btn.setEnabled(not empty)
+            self.recheck_btn.setEnabled(not empty)
+        self.search_btn.setToolTip("Index some footage first (see the note above)" if empty else "")
+
+    def _show_jobs(self):
+        dock = getattr(self.window(), "jobs_dock", None)
+        if dock is not None:
+            dock.show()
+            dock.raise_()
 
     def _stats(self, device: str | None = None):
+        self._update_empty()
         idx = self.index
         items = []
         if idx is None:
@@ -341,6 +457,9 @@ class SearchPage(Page):
             for s_ in idx.sources:
                 modes[s_.meta.get("mode")] = modes.get(s_.meta.get("mode"), 0) + 1
             items.append(("Sampling", ", ".join(f"{k} {v}" for k, v in modes.items()) or "-"))
+        p, job = self.progress, self._index_job
+        if p is not None and job is not None and job.state == "running" and p.total:
+            items.append(("Indexing now", f"{p.done:,}/{p.total:,} clips"))
         if self.svc.embedder is not None:
             items.append(("Search runs on", self.svc.embedder.device))
         self.stats.set_items(items)
@@ -351,6 +470,7 @@ class SearchPage(Page):
     def on_shown(self):
         self._check_deps()
         self.refresh_index()
+        self._attach_running()
 
     def _save_settings(self):
         s = self.ctx.settings
@@ -385,15 +505,129 @@ class SearchPage(Page):
         if idx is not None and len(idx) and idx.model_id != self.model.currentText():
             self._set_status(f"Note: the index was built with {idx.model_id}; indexing with "
                              f"{self.model.currentText()} re-does every clip.")
-        self.ctx.jobs.submit("Index for event search", self._index_args([self.ctx.card]),
-                             on_finish=lambda job: self.refresh_index())
+        self._watch(self.ctx.jobs.submit(
+            "Index for event search", self._index_args([self.ctx.card]),
+            on_finish=self._index_finished))
+
+    def _index_finished(self, job):
+        self.refresh_index()
+        self._update_empty()
+
+    # ------------------------------------------------------ index progress
+    INDEX_TITLES = ("Index for event search", "Index combined videos")
+
+    def _watch(self, job):
+        """Follow ``job`` on the page; replays what it printed so far."""
+        from ...search.progress import IndexProgress
+        self._index_job = job
+        self.progress = IndexProgress()
+        for line in job.log[1:]:
+            self.progress.feed(line)
+        self._reloaded_at = self.progress.done
+        self._tick.start()
+        self._show_progress()
+
+    def _attach_running(self):
+        """Pick up an index job started earlier (e.g. before this page was opened)."""
+        if self._index_job is not None and self._index_job.state in ("queued", "running"):
+            return
+        job = next((j for j in reversed(self.ctx.jobs.jobs) if j.title in self.INDEX_TITLES
+                    and j.state in ("queued", "running")), None)
+        if job is not None:
+            self._watch(job)
+
+    def _job_output(self, job, line):
+        if job.title in self.INDEX_TITLES and job is not self._index_job \
+                and job.state == "running":
+            self._watch(job)
+            return
+        if job is not self._index_job or self.progress is None:
+            return
+        if self.progress.feed(line):
+            self._show_progress()
+            self._stats()
+            # Videos count grows while it runs: reload the index now and then.
+            if self.progress.done - self._reloaded_at >= 20:
+                self._reloaded_at = self.progress.done
+                self.refresh_index()
+
+    def _job_changed(self, job):
+        if job.title in self.INDEX_TITLES and job.state in ("queued", "running") \
+                and job is not self._index_job:
+            self._watch(job)
+        elif job is self._index_job:
+            self._show_progress()
+
+    def _cancel_index(self):
+        job = self._index_job
+        if job is not None and job.state in ("queued", "running"):
+            self.ctx.jobs.cancel(job)
+            self._show_progress()
+            self.refresh_index()
+
+    def _show_progress(self):
+        job, p = self._index_job, self.progress
+        running = job is not None and job.state in ("queued", "running") and p is not None
+        for b in (self.index_btn, self.index_vid_btn, self.empty_index_btn):
+            b.setEnabled(not running and not self.svc.missing())
+        self.index_btn.setText("Indexing…" if running else "Index card")
+        self.prog_box.setVisible(running)
+        self._update_empty()
+        if not running:
+            self._tick.stop()
+            return
+        frac = p.fraction()
+        if job.state == "queued":
+            self.prog_phase.setText("<b>Waiting for another job to finish…</b>")
+            frac = None
+        else:
+            self.prog_phase.setText(f"<b>{p.phase}</b>")
+        if frac is None:
+            self.prog_bar.setRange(0, 0)  # busy
+        else:
+            self.prog_bar.setRange(0, 1000)
+            self.prog_bar.setValue(int(frac * 1000))
+        if p.downloading:
+            tot = f"{p.dl_total_mb:,.0f} MB" if p.dl_total_mb else "? MB"
+            self.prog_count.setText(f"{p.dl_mb or 0:,.0f} / {tot}"
+                                    + (f" · {frac:.0%}" if frac is not None else ""))
+        elif p.total:
+            self.prog_count.setText(f"{p.done:,} / {p.total:,} clips · {p.done / p.total:.0%}")
+        else:
+            self.prog_count.setText("")
+        bits = []
+        el = job.elapsed
+        if el is not None:
+            bits.append(f"elapsed {fmt_secs(el)}")
+        if p.eta_min is not None and p.done < p.total:
+            bits.append("about " + (f"{p.eta_min:.0f} min" if p.eta_min < 90
+                                    else f"{p.eta_min / 60:.1f} h") + " left")
+        elif p.total and not p.done:
+            bits.append("time left shows after the first clip")
+        if p.realtime:
+            bits.append(f"{p.realtime:.0f}× realtime")
+        if p.already:
+            bits.append(f"{p.already:,} already indexed (skipped)")
+        if p.failed:
+            bits.append(f"<span style='color:#c33'>{p.failed} failed</span>"
+                        + (f" (last: {p.last_error[:80]})" if p.last_error else ""))
+        if p.model:
+            bits.append(f"model {p.model.split('/')[-1]}" + (f" on {p.device}" if p.device else ""))
+        clip = []
+        if p.current:
+            clip.append(f"working on {p.current}")
+        elif p.total and p.done < p.total and p.last:
+            clip.append(f"working on clip {p.done + 1} of {p.total} (last done: {p.last})")
+        self.prog_detail.setText(" · ".join(clip + bits) + "<br><span style='color:gray'>"
+                                 "Safe to stop or quit: finished clips are kept and the next "
+                                 "Index card carries on from there.</span>")
 
     def _index_videos(self):
         start = str(self.ctx.settings.value("combine/output", "") or Path.home())
         d = QFileDialog.getExistingDirectory(self, "Folder of combined trip videos", start)
         if d:
-            self.ctx.jobs.submit("Index combined videos", self._index_args([d]),
-                                 on_finish=lambda job: self.refresh_index())
+            self._watch(self.ctx.jobs.submit("Index combined videos", self._index_args([d]),
+                                             on_finish=self._index_finished))
 
     # ------------------------------------------------------------ search
     def _filters(self):
@@ -417,6 +651,11 @@ class SearchPage(Page):
     def _search(self):
         query = self.query.text().strip()
         if not query:
+            self._set_status("Type what you are looking for first.")
+            return
+        if self._empty_reason() is not None:
+            self._set_status("<span style='color:#c33'>Nothing to search yet: no clips are "
+                             "indexed. Press <b>Index card now</b> above.</span>")
             return
         try:
             filters = self._filters()
@@ -439,6 +678,10 @@ class SearchPage(Page):
             if filters.parking and not self.moments and not _has_parking(self.index):
                 msg = ("No parking clips in the index. Tick 'Parking too' and press "
                        "Index card, then search again.")
+            elif not self.moments:
+                msg = (f"“{query}”: nothing matched in {len(self.index):,} indexed frames. "
+                       f"Filters (Scope, speed, Near hard brake, Locked only, speech, "
+                       f"combined video) may be removing everything; try with fewer.")
             self._set_status(msg)
 
         def fail(err):
@@ -681,3 +924,6 @@ class SearchPage(Page):
 
     def _set_status(self, text: str):
         self.status.setText(text)
+        if text:  # also in the window's status bar, which is always on screen
+            import re
+            self.ctx.status.emit(re.sub(r"<[^>]+>", "", text)[:200])

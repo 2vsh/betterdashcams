@@ -12,6 +12,7 @@ printing lines in that shape.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
@@ -316,6 +317,7 @@ class JobManager(QObject):
         env.insert("PYTHONUNBUFFERED", "1")
         env.insert("PYTHONIOENCODING", "utf-8")
         env.insert("BDC_OWN_PROCESS_GROUP", "1")
+        env.insert("BDC_PARENT_PID", str(os.getpid()))
         proc.setProcessEnvironment(env)
         buf = bytearray()
 

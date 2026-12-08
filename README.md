@@ -404,7 +404,10 @@ light", "police car".
    second from every drive clip, using only keyframes so it is much faster than
    decoding everything, and stores an embedding, a small thumbnail, the GPS
    speed and hard brakes per frame (about 25 MB per hour of footage) in
-   `~/dashcam/search-index`. Already-indexed clips are skipped.
+   `~/dashcam/search-index`. Already-indexed clips are skipped, so stopping
+   (or quitting the app) mid-index is safe: the next run carries on. The page
+   shows the first-run model download, clips done / total, failures and the
+   time left while it runs.
 3. **Search:** type a description. Each hit shows the time, speed, nearby speech
    and a film strip around it. Narrow it down with the *not like…* box (e.g.
    "parked car"), maximum speed (2 km/h ≈ stopped), near a hard brake, locked

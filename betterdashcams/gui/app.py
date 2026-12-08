@@ -276,17 +276,40 @@ class MainWindow(QMainWindow):
         for key, sp in self._splitters():
             s.setValue(key, sp.saveState())
 
+    @staticmethod
+    def quit_message(active) -> str:
+        """What quitting now does to each running or queued job."""
+        lines = []
+        for j in active:
+            state = (f"{j.done}/{j.total}" if j.total else j.state)
+            lines.append(f"• {j.title} ({state})")
+        text = ("These jobs stop if you quit now:\n" + "\n".join(lines[:8])
+                + ("\n…" if len(lines) > 8 else ""))
+        if any(j.title.startswith("Index") for j in active):
+            text += ("\n\nIndexing: clips finished so far are kept. Press Index card next "
+                     "time and it carries on with the rest.")
+        if any(not j.title.startswith("Index") for j in active):
+            text += ("\n\nOther jobs: files they finished are kept; the one in progress "
+                     "is left unfinished and redone next time.")
+        return text
+
+    def confirm_quit(self, active) -> bool:
+        box = QMessageBox(QMessageBox.Warning, "Jobs still running", self.quit_message(active),
+                          parent=self)
+        stop = box.addButton("Stop jobs and quit", QMessageBox.DestructiveRole)
+        keep = box.addButton("Keep working", QMessageBox.RejectRole)
+        box.setDefaultButton(keep)
+        box.exec()
+        return box.clickedButton() is stop
+
     def closeEvent(self, event) -> None:
         active = [j for j in self.ctx.jobs.active() if not j.in_app]
         if active:
-            ans = QMessageBox.question(
-                self, "Jobs still running",
-                f"{len(active)} job(s) are running or queued. Quit and cancel them?")
-            if ans != QMessageBox.Yes:
+            if not self.confirm_quit(active):
                 event.ignore()
                 return
             for job in active:
-                self.ctx.jobs.cancel(job)
+                self.ctx.jobs.cancel(job)  # kills the job's ffmpeg too
         for task in self.ctx.jobs.tasks():
             task.handle.cancel()  # in-app reads stop and keep what they read; no need to ask
         self.save_layout()

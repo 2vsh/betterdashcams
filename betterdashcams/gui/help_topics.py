@@ -168,6 +168,11 @@ models, downloaded on first use). With an NVIDIA card the CUDA build is used.
 drive clip and stores a small embedding and thumbnail per frame (about 25 MB
 per hour of footage). Already-indexed clips are skipped, so run it again after
 each import. **Index combined videos…** does the same for `trip_….mp4` files.
+While it runs, the page shows the model download (first run only), clips
+done / total, the clip being worked on, failures and the time left; **Stop
+indexing** ends it. Stopping or quitting is safe: finished clips are kept and
+the next **Index card** carries on with the rest. Search stays off until at
+least one clip is indexed.
 
 **Search.** Type a description and press **Search**. Each hit shows the time,
 speed, nearby speech and a film strip. Narrow results with:

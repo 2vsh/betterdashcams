@@ -239,3 +239,45 @@ def test_search_cli_parking_flags():
     assert p.parse_args(["search", "x"]).parking is None
     with pytest.raises(SystemExit):
         p.parse_args(["search", "x", "--parking-only", "--driving-only"])
+
+
+def test_gui_search_page_empty_index(tmp_path, monkeypatch):
+    """No clips indexed: the page says so, offers Index card, and Search explains itself."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QSettings
+    from betterdashcams.gui import search_service
+    from betterdashcams.gui.context import AppContext
+    from betterdashcams.gui.pages.search import SearchPage
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    app.setOrganizationName("betterdashcams-tests")
+    app.setApplicationName("betterdashcams-tests")
+    QSettings().clear()
+    (tmp_path / "idx").mkdir()
+    QSettings().setValue(search_service.SETTINGS_INDEX, str(tmp_path / "idx"))
+    svc = search_service.SearchService()
+    svc.missing = lambda: []
+    svc._embedder = lambda model_id, device: FakeEmbedder()
+    monkeypatch.setattr(search_service, "_service", svc)
+
+    ctx = AppContext()
+    page = SearchPage(ctx)
+    end = time.time() + 10
+    while time.time() < end and (page.index is None or page._index_loading):
+        app.processEvents()
+    assert page.index is not None and len(page.index) == 0
+    assert not page.empty_box.isHidden() and "No clips indexed yet" in page.empty_msg.text()
+    assert not page.search_btn.isEnabled() and page.empty_index_btn.isEnabled()
+
+    bar = []
+    ctx.status.connect(bar.append)
+    page.query.setText("police")
+    page._search()
+    assert "no clips are indexed" in page.status.text() and bar and "Index card" in bar[-1]
+
+    # No card picked: Index card now says what to do instead of silently failing.
+    ctx.card = ""
+    page._index_card()
+    assert "Pick the card" in page.status.text()
+    QSettings().clear()
