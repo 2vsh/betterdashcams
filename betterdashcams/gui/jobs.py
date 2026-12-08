@@ -217,7 +217,8 @@ class JobManager(QObject):
                 job.last_line = str(value).splitlines()[0] if value else "failed"
                 job.log.append(str(value))
             job.log.append(f"{job.state} after {fmt_secs(job.elapsed)}")
-            job.on_progress = job.on_partial = None  # don't keep the page's closures alive
+            # Drop the page closures so a finished job keeps nothing alive.
+            job.on_progress = job.on_partial = job.abandon = None
             if job.id:  # shown in the dock
                 self.changed.emit(job)
                 self.finished.emit(job)
