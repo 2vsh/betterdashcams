@@ -67,8 +67,18 @@ def item_from_video(path: str | Path) -> Item:
     return Item(path, clip_key(path), meta)
 
 
+def decode_workers() -> int:
+    """Videos decoded at once: BDC_INDEX_DECODERS, else 2-4 by core count."""
+    import os
+    try:
+        n = int(os.environ.get("BDC_INDEX_DECODERS", "0"))
+    except ValueError:
+        n = 0
+    return n if n > 0 else max(2, min(4, (os.cpu_count() or 4) // 4))
+
+
 def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1.0,
-          fast: bool = True, force: bool = False, batch: int = 32,
+          fast: bool = True, force: bool = False, batch: int = 64,
           log: Callable[[str], None] = print) -> dict:
     """Index ``items`` that aren't indexed yet with this model and step. Returns counts."""
     index_dir = Path(index_dir)
@@ -87,16 +97,23 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
         thumbs = [fr.jpeg(im) for im in f.images]
         return f, thumbs, time.monotonic() - t0
 
+    workers = decode_workers()
+    if fast:
+        hw = fr.hw_method(todo[0].path)
+        log(f"decoding with {hw or 'software'} ({workers} videos at a time)")
     log(f"Indexing {len(todo)} video{'s' if len(todo) != 1 else ''}, starting with "
         f"{todo[0].stem} (the first one takes longest)")
     t_start = time.monotonic()
     video_secs = 0.0
-    # Decode the next video while the model embeds the current one.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(decode, todo[0])]
+    # Decode the next few videos while the model embeds the current one. Each
+    # ffmpeg already uses several cores, but a few at once keep the disk, the
+    # GPU decoder and the model busy between clips. At most ``workers`` decoded
+    # videos wait in memory (~40 MB each for a minute of 1 fps frames).
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(decode, it) for it in todo[:workers]]
         for i, it in enumerate(todo, 1):
-            if i < len(todo):
-                futures.append(pool.submit(decode, todo[i]))
+            if i - 1 + workers < len(todo):
+                futures.append(pool.submit(decode, todo[i - 1 + workers]))
             try:
                 f, thumbs, dec_s = futures[i - 1].result()
                 futures[i - 1] = None  # free the frames

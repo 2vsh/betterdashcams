@@ -146,16 +146,36 @@ class Embedder:
     def images(self, images) -> "np.ndarray":  # noqa: F821
         """Unit-length float16 vectors, one row per HxWx3 uint8 image."""
         import numpy as np
-        from PIL import Image
         torch = self.torch
-        pil = [Image.fromarray(im) if not isinstance(im, Image.Image) else im for im in images]
-        inputs = self.processor(images=pil, return_tensors="pt")
+        inputs = self._pixels(images)
         inputs = {k: (v.to(self.device, self.dtype) if v.is_floating_point() else v.to(self.device))
                   for k, v in inputs.items()}
         with torch.inference_mode():
             f = _features(self.model.get_image_features(**inputs)).float()
         f = torch.nn.functional.normalize(f, dim=-1)
         return f.cpu().numpy().astype(np.float16)
+
+    _tensor_ok = True
+
+    def _pixels(self, images) -> dict:
+        """Model inputs. Same-size frames go to the processor as one uint8
+        tensor on the model's device, so resizing runs on the GPU (the
+        torchvision processors in transformers 5 give the same pixels as
+        PIL images); anything else goes the PIL way."""
+        import numpy as np
+        from PIL import Image
+        arrays = [im for im in images if isinstance(im, np.ndarray)]
+        if self._tensor_ok and arrays and len(arrays) == len(images) \
+                and len({a.shape for a in arrays}) == 1 and arrays[0].ndim == 3:
+            try:
+                x = self.torch.from_numpy(np.stack(arrays)).permute(0, 3, 1, 2)
+                kw = {} if self.device == "cpu" else {"device": self.device}
+                return dict(self.processor(images=x.to(self.device) if kw else x,
+                                           return_tensors="pt", **kw))
+            except Exception:  # older/PIL-only processor or an op missing on this GPU
+                self._tensor_ok = False
+        pil = [Image.fromarray(im) if not isinstance(im, Image.Image) else im for im in images]
+        return dict(self.processor(images=pil, return_tensors="pt"))
 
     def text(self, query: str, prompts=PROMPTS) -> "np.ndarray":  # noqa: F821
         """One unit-length float32 vector for a description (averaged over prompt wordings)."""

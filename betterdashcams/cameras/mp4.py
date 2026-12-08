@@ -81,6 +81,8 @@ class Track:
     sizes: list[int] = field(default_factory=list)
     offsets: list[int] = field(default_factory=list)   # file offset per sample
     times: list[float] = field(default_factory=list)   # seconds from start per sample
+    sync: list[int] | None = None    # 0-based keyframe sample numbers (stss); None = all
+    reordered: bool = False          # has composition offsets (ctts): B-frames
 
 
 def tracks(path: str | os.PathLike) -> list[Track]:
@@ -109,7 +111,7 @@ def _track(f: BinaryIO, start: int, end: int) -> Track | None:
                 t.handler = read_box(f, o, h, s, 64)[8:12]
         for o, h, s in find(f, [b"minf", b"stbl"], off + hl, off + size):
             for k, o2, h2, s2 in atoms(f, o + h, o + s):
-                if k in (b"stsd", b"stsz", b"stco", b"co64", b"stsc", b"stts"):
+                if k in (b"stsd", b"stsz", b"stco", b"co64", b"stsc", b"stts", b"stss", b"ctts"):
                     stbl[k] = read_box(f, o2, h2, s2)
     if b"stsd" not in stbl or not t.timescale:
         return None
@@ -162,6 +164,11 @@ def _track(f: BinaryIO, start: int, end: int) -> Track | None:
     while len(t.times) < len(t.offsets):
         t.times.append(now / t.timescale)
     t.times = t.times[:len(t.offsets)]
+    t.reordered = b"ctts" in stbl
+    ss = stbl.get(b"stss", b"")
+    if len(ss) >= 8:
+        n = struct.unpack(">I", ss[4:8])[0]
+        t.sync = [i - 1 for i in struct.unpack(f">{n}I", ss[8:8 + 4 * n])]
     return t
 
 
