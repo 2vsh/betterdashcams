@@ -49,6 +49,25 @@ def load_meta(index_dir: str | Path, stem: str) -> dict | None:
     return m if isinstance(m, dict) and m.get("format") == FORMAT else None
 
 
+def clean_partial(index_dir: str | Path) -> int:
+    """Delete files a stopped run left half-written (the app was closed or the
+    job cancelled mid-clip). Each clip's .npz and then .json are written to a
+    temporary name and renamed, the .json last, so a clip counts as indexed
+    only once both are complete; these leftovers are never read. Returns how
+    many were removed."""
+    d = Path(index_dir)
+    if not d.is_dir():
+        return 0
+    n = 0
+    for p in [*d.glob("*.tmp.npz"), *d.glob("*.json.tmp")]:
+        try:
+            p.unlink()
+            n += 1
+        except OSError:
+            pass
+    return n
+
+
 def needs_index(index_dir, stem: str, model_id: str, step: float) -> bool:
     m = load_meta(index_dir, stem)
     if m is None or not (Path(index_dir) / f"{stem}.npz").exists():

@@ -177,3 +177,79 @@ class Embedder:
         """SigLIP's own 'does the text describe this image' probability (0-1)."""
         import numpy as np
         return 1.0 / (1.0 + np.exp(-(np.asarray(cosine) * self.logit_scale + self.logit_bias)))
+
+
+MODEL_FILES = ["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja", "tokenizer*"]
+
+
+def _dir_bytes(d) -> int:
+    from pathlib import Path
+    total = 0
+    for p in Path(d).rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def ensure_downloaded(model_id: str, log=print, every: float = 2.0) -> bool:
+    """Download a model's files up front, printing a progress line every few
+    seconds ("Downloading <id>: 340 / 1,500 MB (23%), 0:45"), so the app can
+    show the first-run download instead of a silent wait. Returns True if a
+    download happened. Never raises: loading the model reports real errors."""
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:
+        return False
+    try:
+        snapshot_download(model_id, allow_patterns=MODEL_FILES, local_files_only=True)
+        return False  # already cached
+    except Exception:
+        pass
+    import fnmatch
+    import threading
+    import time
+    from pathlib import Path
+    total = None
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi().model_info(model_id, files_metadata=True)
+        total = sum((s.size or 0) for s in info.siblings or []
+                    if any(fnmatch.fnmatch(s.rfilename.split("/")[-1], pat) for pat in MODEL_FILES))
+    except Exception:
+        total = None
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+        repo_dir = Path(HF_HUB_CACHE) / ("models--" + model_id.replace("/", "--"))
+    except Exception:
+        repo_dir = None
+    base = _dir_bytes(repo_dir) if repo_dir and repo_dir.exists() else 0
+    stop = threading.Event()
+    t0 = time.monotonic()
+
+    def line():
+        got = max(0, (_dir_bytes(repo_dir) if repo_dir and repo_dir.exists() else 0) - base)
+        mins, secs = divmod(int(time.monotonic() - t0), 60)
+        tot = f"{total / 1e6:,.0f}" if total else "?"
+        pct = f" ({min(100, got * 100 // total)}%)" if total else ""
+        log(f"Downloading {model_id}: {got / 1e6:,.0f} / {tot} MB{pct}, {mins}:{secs:02d}")
+
+    def loop():
+        while not stop.wait(every):
+            line()
+
+    line()
+    th = threading.Thread(target=loop, daemon=True)
+    th.start()
+    try:
+        snapshot_download(model_id, allow_patterns=MODEL_FILES)
+    except Exception as e:  # e.g. offline: from_pretrained gives the real error next
+        log(f"Download of {model_id} did not finish: {e}")
+        return False
+    finally:
+        stop.set()
+        th.join(timeout=5)
+    line()
+    return True

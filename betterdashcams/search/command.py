@@ -113,12 +113,14 @@ def collect_items(paths, args):
 
 def run_index(args) -> int:
     from .build import build
-    from .models import Embedder, MissingDependency, device_summary
+    from .models import Embedder, MissingDependency, device_summary, ensure_downloaded
+    print(f"Finding clips in {', '.join(map(str, args.paths))}...", flush=True)
     items = collect_items(args.paths, args)
     if not items:
         print("No videos found.", file=sys.stderr)
         return 1
     try:
+        ensure_downloaded(args.model, log=lambda m: print(m, flush=True))
         print(f"Loading {args.model} on {device_summary(args.device)} "
               "(the first run downloads it)...", flush=True)
         emb = Embedder(args.model, args.device)

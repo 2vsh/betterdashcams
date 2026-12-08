@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import frames as fr
-from .index import clip_key, combined_sidecar, gps_info, needs_index, write_entry
+from .index import clean_partial, clip_key, combined_sidecar, gps_info, needs_index, write_entry
 
 
 @dataclass
@@ -72,6 +72,7 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
           log: Callable[[str], None] = print) -> dict:
     """Index ``items`` that aren't indexed yet with this model and step. Returns counts."""
     index_dir = Path(index_dir)
+    clean_partial(index_dir)
     todo = [it for it in items if force or needs_index(index_dir, it.stem, embedder.model_id, step)]
     log(f"{len(items)} videos selected, {len(items) - len(todo)} already indexed, {len(todo)} to do")
     counts = {"done": 0, "failed": 0, "frames": 0, "skipped": len(items) - len(todo)}
@@ -86,6 +87,8 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
         thumbs = [fr.jpeg(im) for im in f.images]
         return f, thumbs, time.monotonic() - t0
 
+    log(f"Indexing {len(todo)} video{'s' if len(todo) != 1 else ''}, starting with "
+        f"{todo[0].stem} (the first one takes longest)")
     t_start = time.monotonic()
     video_secs = 0.0
     # Decode the next video while the model embeds the current one.

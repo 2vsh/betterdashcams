@@ -60,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
             os.setpgrp()
         except OSError:
             pass
+    if os.environ.get("BDC_PARENT_PID"):
+        from .parentwatch import watch_parent
+        watch_parent()  # the app crashed or was force-quit: don't run on unseen
     args = build_parser().parse_args(argv)
     try:
         return args.func(args) or 0
