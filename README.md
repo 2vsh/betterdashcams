@@ -11,6 +11,7 @@ Everything runs on your own computer. The SD card is only ever read.
 ![The Trip Viewer: a whole trip with speed, hard brakes, speech and highlights on the timeline](docs/screenshots/trip-viewer.png)
 
 **Contents:**
+[Install with an AI agent](#install-with-an-ai-agent) ·
 [Download the app](#download-the-app) ·
 [Install from source](#install-from-source) ·
 [Quickstart](#quickstart) ·
@@ -29,6 +30,50 @@ Everything runs on your own computer. The SD card is only ever read.
 [Troubleshooting](#troubleshooting) ·
 [For developers](#for-developers) ·
 [License](#license)
+
+## Install with an AI agent
+
+Give this prompt to your agent to easily install. It works with any coding
+agent that can run commands on your computer (Claude Code, Codex, Cursor and
+others) on Windows, macOS or Linux:
+
+```text
+Install betterdashcams (https://github.com/2vsh/betterdashcams), a dashcam
+footage app, on this computer from source.
+
+1. Ask me two things before starting: where to put it (default: a
+   "betterdashcams" folder in my home folder), and whether I want Event Search
+   (natural-language search of footage; downloads PyTorch, 1-4 GB, plus about
+   6 GB of models on first use). Transcription and the desktop app are always
+   installed.
+2. Clone the repo there with git (if git is missing, download and unzip
+   https://github.com/2vsh/betterdashcams/archive/refs/heads/main.zip instead).
+   Keep the folder: the installed app runs from it.
+3. Run the repo's installer from inside that folder, unattended. Set
+   BDC_INSTALL_SEARCH=1 if I want Event Search, otherwise BDC_INSTALL_SEARCH=0.
+   - Windows: run install.bat --yes through cmd.exe
+     (PowerShell: $env:BDC_INSTALL_SEARCH="0"; cmd /c install.bat --yes).
+   - macOS / Linux: BDC_INSTALL_SEARCH=0 bash install.sh --yes
+   It installs Python 3.10+ and FFmpeg if missing (winget, Homebrew, or
+   apt/dnf/pacman/zypper), makes a .venv, installs everything with GPU
+   support when an NVIDIA card is found, puts bdc on my PATH and adds a
+   "Betterdashcams" launcher. It can take 5-15 minutes; give it a long
+   timeout. If it needs sudo or an admin prompt you can't answer, tell me
+   the exact command to run myself. Don't install anything by hand instead.
+4. Check it worked: run .venv/bin/bdc --version (Windows:
+   .venv\Scripts\bdc.exe --version) and bdc --help. bdc is only on PATH in
+   new terminals.
+5. Tell me what was installed, and that I open the app from the
+   "Betterdashcams" launcher or with `bdc gui` in a new terminal. To try it
+   without a dashcam card: bdc demo-card ~/demo-card.
+If the install fails, show me the error from the installer's output.
+(On Windows or macOS, if I'd rather not have Python and a source folder, the
+alternative is a ready-made .exe / .app from
+https://github.com/2vsh/betterdashcams/releases; mention it in step 1.)
+```
+
+Prefer to do it yourself? [Download the app](#download-the-app) or
+[install from source](#install-from-source).
 
 ## Download the app
 
@@ -86,6 +131,11 @@ Every installer:
 Only an up-to-date NVIDIA driver is needed for the GPU, not the CUDA Toolkit.
 Macs transcribe on the CPU. The installer is safe to run more than once.
 Updates install themselves (see [Updates](#updates)).
+
+**Unattended install** (scripts, AI agents): `install.bat --yes` or
+`bash install.sh --yes` asks nothing and doesn't wait for a key press. Set
+`BDC_INSTALL_SEARCH=1` or `0` to answer the Event Search question up front
+(with `--yes` alone it is installed).
 
 **Manual install:** Python 3.10+, FFmpeg on your PATH, then
 `pip install -e '.[transcribe,gui]'` (add `,gpu` for an NVIDIA card).
