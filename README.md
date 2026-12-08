@@ -406,7 +406,8 @@ light", "police car".
 3. **Search:** type a description. Each hit shows the time, speed, nearby speech
    and a film strip around it. Narrow it down with the *not like…* box (e.g.
    "parked car"), maximum speed (2 km/h ≈ stopped), near a hard brake, locked
-   only, or one combined video. **Boost if said** ranks a moment higher when a
+   only, parking or driving clips only (**Scope**; index parking clips with
+   **Parking too** / `bdc index --parking`), or one combined video. **Boost if said** ranks a moment higher when a
    word of your description was also said nearby.
 4. **Re-check:** single frames are good at *what* is in view (a red truck,
    rain, a tunnel) and weak at actions over time (someone cutting you off).
@@ -421,6 +422,7 @@ bdc index /Volumes/Untitled
 bdc search "a cyclist at night"
 bdc search "stopped at a red light" --max-speed 2
 bdc search "car cutting in front of me" --recheck 15
+bdc search "person walking by" --parking-only     # needs `bdc index --parking`
 bdc search "police car" --combined ~/Videos/dashcam/trip_2026-12-04_1654_F.mp4
 ```
 

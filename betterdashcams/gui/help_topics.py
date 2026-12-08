@@ -175,6 +175,9 @@ speed, nearby speech and a film strip. Narrow results with:
 * The **not like…** box pushes down frames that look like something else (e.g. *parked car*).
 * **Max speed** (2 km/h means stopped), **Near hard brake**, **Locked only**.
 * **Boost if said** ranks moments higher when a word was also said nearby.
+* **Scope**: *All clips*, *Parking only* (clips recorded in parking mode, and
+  combined parking trips) or *Driving only*. Parking clips are only in the index
+  if **Parking too** was ticked when you pressed **Index card**.
 * **Combined video…** limits the search to one trip video.
 
 **Re-check top N with vision model** shows the frames around each of the top

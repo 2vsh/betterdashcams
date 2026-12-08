@@ -55,6 +55,12 @@ def add_parser(sub) -> None:
     s.add_argument("--braking", type=float, nargs="?", const=5.0, metavar="SECONDS",
                    help="only moments within SECONDS (default 5) of a hard brake")
     s.add_argument("--locked-only", action="store_true")
+    kind = s.add_mutually_exclusive_group()
+    kind.add_argument("--parking-only", dest="parking", action="store_const", const=True,
+                      help="only parking-mode clips (and combined parking trips); "
+                           "index them with `bdc index --parking`")
+    kind.add_argument("--driving-only", dest="parking", action="store_const", const=False,
+                      help="leave parking-mode clips out")
     s.add_argument("--since")
     s.add_argument("--until")
     s.add_argument("--combined", metavar="TRIP.mp4|.json",
@@ -140,7 +146,8 @@ def run_search(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     f = Filters(min_speed=args.min_speed, max_speed=args.max_speed, braking_within=args.braking,
-                locked_only=args.locked_only, since=_when(args.since), until=_when(args.until, end=True),
+                locked_only=args.locked_only, parking=args.parking,
+                since=_when(args.since), until=_when(args.until, end=True),
                 said=args.said)
     if args.combined:
         f.stems = combined_stems(args.combined)
