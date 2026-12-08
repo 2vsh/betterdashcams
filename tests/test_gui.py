@@ -282,10 +282,12 @@ def test_import_page_auto_imports_and_checks(app, tmp_path, monkeypatch):
     assert "Import ok" in page.banner.text(), page.banner.text()
     assert sorted((p, p.stat().st_mtime) for p in card.rglob("*")) == before
     # Still plugged in: no second import.
-    jobs = len(win.ctx.jobs.jobs)
+    def imports():  # bdc subprocess jobs (in-app reads may come and go)
+        return [j for j in win.ctx.jobs.jobs if not j.in_app]
+    jobs = len(imports())
     page._cards_found([vol], {str(card)})
     app.processEvents()
-    assert len(win.ctx.jobs.jobs) == jobs, [(j.title, j.args) for j in win.ctx.jobs.jobs]
+    assert len(imports()) == jobs, [(j.title, j.args) for j in imports()]
 
     assert wait(app, lambda: page.plans.get(str(card)) is not None)
     assert page.card_table.rowCount() == 1

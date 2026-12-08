@@ -23,13 +23,17 @@ class MapFilter:
     def events(self, route: TripRoute) -> list[MapEvent]:
         return [e for e in route.events if e.lane in self.lanes]
 
+    def wants(self, start: date, kind: str) -> bool:
+        """Date and kind only: what can be known before a trip's GPS is read
+        (the Map reads these trips first)."""
+        if self.since and start < self.since:
+            return False
+        if self.until and start > self.until:
+            return False
+        return kind in self.kinds or (kind == "mixed" and bool(self.kinds))
+
     def matches(self, route: TripRoute) -> bool:
-        d = route.start.date()
-        if self.since and d < self.since:
-            return False
-        if self.until and d > self.until:
-            return False
-        if route.kind not in self.kinds and not (route.kind == "mixed" and self.kinds):
+        if not self.wants(route.start.date(), route.kind):
             return False
         if self.with_gps and not route.points:
             return False

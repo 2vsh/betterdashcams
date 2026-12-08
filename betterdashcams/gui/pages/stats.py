@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, Q
 
 from ...stats import core
 from ..bar_chart import BarChart
-from ..tasks import run_bg
 from ..widgets import DataTable, StatGrid
 from .base import Page
 
@@ -225,18 +224,22 @@ class StatsPage(Page):
         if lib is None:
             self.on_shown()
             return
-        if self._loading:
-            return
+        # A change of scope mid-read (hard-brake threshold) replaces the running
+        # read (same job key) rather than being ignored.
+        self._gen = getattr(self, "_gen", 0) + 1
+        gen = self._gen
         self._loading = True
         self.reload_btn.setEnabled(False)
         self.status.setText("Reading the library…")
         g = self.brake_spin.value()
         stamp = self._stamp(lib)
 
-        def work():
-            return core.compute_trips(lib, brake_g=g)
+        def work(task):
+            return core.compute_trips(lib, brake_g=g, progress=task.progress)
 
         def done(trips):
+            if gen != self._gen:
+                return
             self._loading = False
             self.reload_btn.setEnabled(True)
             self._lib_stamp = stamp
@@ -244,11 +247,21 @@ class StatsPage(Page):
             self._refresh()
 
         def fail(msg):
+            if gen != self._gen:
+                return
             self._loading = False
             self.reload_btn.setEnabled(True)
             self.status.setText(f"Could not read the library: {msg.splitlines()[0]}")
 
-        run_bg(work, done, fail)
+        def cancelled():
+            if gen != self._gen:
+                return
+            self._loading = False
+            self.reload_btn.setEnabled(True)
+            self.status.setText("Reading the library was cancelled. Reload to try again.")
+
+        self.ctx.jobs.run_task("Library stats", work, done, fail, key="stats",
+                               on_cancel=cancelled)
 
     def _brake_changed(self) -> None:
         self.ctx.settings.setValue("stats/brake_g", self.brake_spin.value())

@@ -190,8 +190,11 @@ class MainWindow(QMainWindow):
         self.update_btn.setVisible(bool(text))
 
     def _tick(self) -> None:
-        for job in self.ctx.jobs.running():
+        running = self.ctx.jobs.running()
+        for job in running:
             self.jobs_panel._update(job)
+        if running:
+            self._update_jobs_btn()  # elapsed / time left move every second
 
     def _update_title(self, _job=None) -> None:
         running = self.ctx.jobs.running()
@@ -208,10 +211,17 @@ class MainWindow(QMainWindow):
         running, active = jobs.running(), jobs.active()
         failed = sum(1 for j in jobs.jobs if j.state == FAILED)
         if running:
+            # Visible from every page: what's running, how far, how long left.
             j = running[0]
-            pct = f" {j.done / j.total:.0%}" if j.total else ""
-            text = f"Jobs: {j.title}{pct}"
+            text = f"Jobs: {j.title}"
+            if j.total:
+                text += f" {j.done:,}/{j.total:,} ({j.done / j.total:.0%})"
+            if j.eta is not None and j.elapsed and j.elapsed > 3:
+                text += f" · {fmt_secs(j.eta)} left"
+            more = len(running) - 1
             queued = len(active) - len(running)
+            if more:
+                text += f" (+{more} running)"
             if queued:
                 text += f" (+{queued} queued)"
         elif failed:
@@ -267,7 +277,7 @@ class MainWindow(QMainWindow):
             s.setValue(key, sp.saveState())
 
     def closeEvent(self, event) -> None:
-        active = self.ctx.jobs.active()
+        active = [j for j in self.ctx.jobs.active() if not j.in_app]
         if active:
             ans = QMessageBox.question(
                 self, "Jobs still running",
@@ -277,6 +287,8 @@ class MainWindow(QMainWindow):
                 return
             for job in active:
                 self.ctx.jobs.cancel(job)
+        for task in self.ctx.jobs.tasks():
+            task.handle.cancel()  # in-app reads stop and keep what they read; no need to ask
         self.save_layout()
         for page in self.pages:
             if hasattr(page, "install_on_quit"):

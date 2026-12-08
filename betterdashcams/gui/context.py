@@ -12,7 +12,6 @@ from PySide6.QtCore import QObject, QSettings, Signal
 
 from ..clips import Clip, scan_card
 from .jobs import JobManager
-from .tasks import run_bg
 
 
 @dataclass
@@ -137,14 +136,13 @@ class AppContext(QObject):
         self.scanning = True
         self.status.emit(f"Scanning {card}…")
         self.scan_progress.emit(0, 0, "Listing files…")
-        last = [0.0]
+
+        def work(task):
+            # Raises TaskCancelled out of the scan when the user cancels it.
+            return scan(card, task.progress)
 
         def progress(done: int, total: int, message: str) -> None:
-            # Runs on the worker thread; the signal is delivered on the UI thread.
-            # Throttled so a big card doesn't flood the event loop.
-            now = time.monotonic()
-            if card == self.card and (now - last[0] > 0.05 or (total and done == total)):
-                last[0] = now
+            if card == self.card:
                 self.scan_progress.emit(done, total, message)
 
         def done(result: CardScan):
@@ -161,7 +159,14 @@ class AppContext(QObject):
                 return
             self._fail(f"Scan failed: {msg.splitlines()[0]}")
 
-        run_bg(lambda: scan(card, progress), done, fail)
+        def cancelled():
+            # A newer scan of the same card replaced this one: say nothing.
+            if card == self.card and not self.jobs.tasks("card-scan"):
+                self._fail("Card scan cancelled. Rescan to read the card again.")
+
+        # One scan at a time: a rescan replaces the running one.
+        self.jobs.run_task(f"Scan card {Path(card).name or card}", work, done, fail,
+                           key="card-scan", on_progress=progress, on_cancel=cancelled)
 
     def _fail(self, message: str) -> None:
         self.scanning = False

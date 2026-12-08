@@ -263,11 +263,14 @@ class ImportPage(Page):
             root = str(c.root)
             photos, parking, reserve = (self.photos.isChecked(), self.parking.isChecked(),
                                         self.reserve.value())
-            run_bg(lambda c=c: core.plan_import(c.root, Library(lib.root), photos=photos,
-                                                parking=parking, reserve_gb=reserve),
-                   lambda plan, root=root: self._planned(root, plan),
-                   lambda msg, root=root: self.ctx.status.emit(
-                       f"Couldn't read {root}: {msg.splitlines()[0]}"), pool=self.pool)
+            self.ctx.jobs.run_task(
+                f"Check card {c.label or root} against the library",
+                lambda _t, c=c: core.plan_import(c.root, Library(lib.root), photos=photos,
+                                                 parking=parking, reserve_gb=reserve),
+                lambda plan, root=root: self._planned(root, plan),
+                lambda msg, root=root: self.ctx.status.emit(
+                    f"Couldn't read {root}: {msg.splitlines()[0]}"),
+                key=f"plan:{root}", pool=self.pool)
 
     def _planned(self, root: str, plan: core.Plan):
         if root in self.present:
@@ -344,8 +347,10 @@ class ImportPage(Page):
             self._fill_history()
             self._refresh_stats()
 
-        run_bg(load, done, lambda msg: self.ctx.status.emit(f"Library: {msg.splitlines()[0]}"),
-               pool=self.pool)
+        self.ctx.jobs.run_task(
+            "Read library summary", lambda _t: load(), done,
+            lambda msg: self.ctx.status.emit(f"Library: {msg.splitlines()[0]}"),
+            key="library-summary", pool=self.pool)
 
     def _fill_history(self):
         rows, payloads = [], []

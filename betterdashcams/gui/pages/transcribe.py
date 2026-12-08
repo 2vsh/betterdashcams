@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
 
 from ...transcribe import store
 from ..context import CardScan
-from ..tasks import run_bg
 from ..widgets import DataTable, PathPicker, StatGrid, open_path
 from .base import Page
 
@@ -167,7 +166,7 @@ class TranscribePage(Page):
             self.rows, self.done_stems = result
             self._show()
 
-        run_bg(load, done)
+        self.ctx.jobs.run_task("Read transcripts", lambda _t: load(), done, key="transcripts")
 
     def on_card_scanned(self, scan: CardScan):
         self._show_stats()

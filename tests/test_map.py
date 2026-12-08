@@ -273,3 +273,107 @@ def test_tile_cache_offline(app, tmp_path):
     pm.save(str(tc.path_for(3, 2, 3)))
     assert tc.get(3, 2, 3) is not None and tc.cached(3, 2, 3) is not None
     assert tc.disk_usage()[0] == 1
+
+
+def test_build_routes_retargets_and_saves_as_it_goes(tmp_path, cache, monkeypatch):
+    """Trips the caller wants go first (asked per trip), each is handed over as
+    soon as it's read, and a cancel mid-read keeps what was read."""
+    import betterdashcams.mapview.routes as routes_mod
+    card = make_card(tmp_path / "card")
+    clips = scan_card(card)
+    want = {"day": dt.date(2026, 12, 11)}
+    order = []
+    routes = build_routes(clips, first=lambda t: t.start.date() == want["day"],
+                          on_route=lambda r: order.append(r.index))
+    assert order[0] == 3 and sorted(order) == [1, 2, 3]
+    assert [r.index for r in routes] == [1, 2, 3]  # final list in trip order
+
+    # Cancel after the first clip: the cache still has it, saved every N clips.
+    monkeypatch.setattr(routes_mod, "SAVE_EVERY", 1)
+    (cache / "gps_index.json").unlink()
+
+    class Stop(Exception):
+        pass
+
+    def progress(done, total, msg):
+        if done > 1:
+            raise Stop()
+
+    with pytest.raises(Stop):
+        build_routes(clips, progress=progress)
+    reader = CachedGpsReader()
+    assert len(reader.clips) == 1
+
+
+def test_run_task_jobs_dock(app):
+    """In-app reads: quiet when quick, in the Jobs dock when slow, cancellable,
+    and one per key (a new one replaces the old)."""
+    from betterdashcams.gui.jobs import CANCELLED, DONE, JobManager
+    jm = JobManager()
+    got = {}
+    quick = jm.run_task("Quick", lambda t: 42, lambda r: got.setdefault("quick", r))
+    assert wait(app, lambda: "quick" in got) and got["quick"] == 42
+    assert quick.state == DONE and quick not in jm.jobs  # never shown
+
+    def slow(task):
+        for i in range(1, 1000):
+            task.progress(i, 1000, f"step {i}")
+            task.partial(i)
+            time.sleep(0.01)
+        return "finished"
+
+    parts = []
+    events = []
+    first = jm.run_task("Slow read", slow, lambda r: events.append("done"), key="k",
+                        quiet_for=0.05, on_partial=parts.append,
+                        on_cancel=lambda: events.append("cancel-1"))
+    assert wait(app, lambda: first in jm.jobs and first.total == 1000 and parts)
+    assert first.eta is not None or first.done == 0
+    second = jm.run_task("Slow read again", slow, None, key="k", quiet_for=0.05,
+                         on_cancel=lambda: events.append("cancel-2"))
+    assert wait(app, lambda: first.state == CANCELLED)
+    assert jm.tasks("k") == [second]
+    jm.cancel(second)
+    assert wait(app, lambda: second.state == CANCELLED)
+    assert events == ["cancel-1", "cancel-2"]
+    assert not jm.tasks()
+
+
+def test_map_draws_trips_while_reading(app, tmp_path, cache, monkeypatch):
+    """The read is a global job: trips appear as they're read, and changing the
+    filters mid-read retargets it instead of restarting."""
+    monkeypatch.setenv("BDC_LIBRARY", str(tmp_path / "no-library"))
+    from PySide6.QtCore import QDate
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.map import MapPage
+    import betterdashcams.mapview.routes as routes_mod
+    card = make_card(tmp_path / "card", seconds=60)
+    real_get = CachedGpsReader.get
+    seen = []
+
+    def slow_get(self, clip, brake_g=0.35):
+        seen.append(clip.path.name)
+        time.sleep(0.4)
+        return real_get(self, clip, brake_g)
+
+    monkeypatch.setattr(routes_mod.CachedGpsReader, "get", slow_get)
+    win = MainWindow()
+    page = next(p for p in win.pages if isinstance(p, MapPage))
+    page.tiles_box.setChecked(False)
+    win.ctx.set_card(str(card))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    page.since.setDate(QDate(2026, 12, 10))  # only the Dec 11 trip on screen
+    page.until.setDate(QDate(2026, 12, 31))
+    win.show_page("Card")  # an earlier test may have left Map as the saved page
+    win.show_page("Map")
+    assert page._building
+    job = page.ctx.jobs.tasks("map-gps")[0]
+    # The trip on screen is read first and drawn before the read finishes.
+    assert wait(app, lambda: page.trip_table.rowCount() == 1)
+    assert page._building and seen[0].startswith("2026_1211")
+    assert wait(app, lambda: job in win.ctx.jobs.jobs)  # in the Jobs dock
+    assert wait(app, lambda: not page._building, timeout=30)
+    assert page.ctx.jobs.tasks("map-gps") == []
+    page.since.setDate(QDate(2000, 1, 1))
+    assert page.trip_table.rowCount() == 3
+    win.close()
