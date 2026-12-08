@@ -19,6 +19,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     from . import extras  # optional downloads in the packaged app (registered first: fewer merge conflicts)
     extras.add_parser(sub)
+    from . import updater  # bdc update (GitHub main)
+    updater.add_parser(sub)
 
     from .combine import command as combine_cmd
     combine_cmd.add_parser(sub)

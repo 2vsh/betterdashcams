@@ -9,3 +9,5 @@ out/
 transcripts/
 bdc-terminal.bat
 packaging/ffmpeg/
+betterdashcams/_buildinfo.py
+.bdc-install.json

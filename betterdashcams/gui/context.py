@@ -81,6 +81,9 @@ class AppContext(QObject):
     #  "clips": [Clip, ...] (used when the key isn't in that list), "title": str,
     #  "source": clip path str, "offset": seconds into that clip}.
     viewer_requested = Signal(object)
+    # One line about an available/installed update (Updates page); the main
+    # window shows it as a status-bar button that opens that page.
+    update_notice = Signal(str)
 
     def __init__(self, jobs: JobManager | None = None, parent=None):
         super().__init__(parent)

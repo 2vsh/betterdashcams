@@ -30,6 +30,17 @@ def version() -> str:
     return re.search(r'__version__ = "([^"]+)"', text).group(1)
 
 
+def write_buildinfo() -> str:
+    """Record the commit being built, so the app's updater knows what it is."""
+    commit = os.environ.get("GITHUB_SHA", "")
+    if not commit:
+        r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
+        commit = r.stdout.strip() if r.returncode == 0 else ""
+    (ROOT / "betterdashcams" / "_buildinfo.py").write_text(
+        f'"""Written by packaging/build.py; not in git."""\nCOMMIT = "{commit}"\n')
+    return commit
+
+
 def step(msg: str) -> None:
     print(f"\n== {msg}", flush=True)
 
@@ -108,7 +119,8 @@ def main() -> int:
     elif args.no_ffmpeg:
         shutil.rmtree(HERE / "ffmpeg", ignore_errors=True)
 
-    step(f"PyInstaller ({APP} {version()}, {sys.platform} {platform.machine()})")
+    commit = write_buildinfo()
+    step(f"PyInstaller ({APP} {version()} {commit[:7]}, {sys.platform} {platform.machine()})")
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
          "--distpath", DIST, "--workpath", ROOT / "build" / "pyinstaller",
          HERE / "betterdashcams.spec"], check=True)

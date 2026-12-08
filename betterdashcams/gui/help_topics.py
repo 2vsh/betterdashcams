@@ -226,6 +226,31 @@ per trip. GPS glitches are filtered out and short gaps (tunnels) are bridged.
 
 Command line: `bdc stats --by week`, `--csv`, `--json`.
 """, page="Stats"),
+    Topic("Updates", """
+# Updates
+
+Keeps the app in step with the **main** branch on GitHub. It checks when it
+starts and every 6 hours.
+
+* **This version / Latest on main:** the commit you run and the newest one.
+  The table lists every new commit; double-click one to open it on GitHub.
+* **When there's an update:** *Install updates automatically* (never while a
+  job runs), *Tell me, I'll click Update*, or *Don't check*.
+* **Update now** runs `bdc update` in the Jobs panel. The new version starts
+  the next time you open the app; **Restart now** does that for you.
+
+How it updates depends on how you installed it:
+
+* **git clone:** `git pull` (fast-forward only). It holds back if you edited
+  files, made your own commits or are on another branch, and says which.
+* **Downloaded ZIP:** downloads the newest code and copies it over the folder.
+* **Ready-made app:** downloads the newest nightly build (made from main
+  each night it changed) and swaps it in when you close the app. The
+  *In build* column shows which commits are in it yet.
+
+When `pyproject.toml` changed, the Python packages are reinstalled too.
+Command line: `bdc update`, `bdc update --check`.
+""", page="Updates"),
     Topic("Export", """
 # Export
 
