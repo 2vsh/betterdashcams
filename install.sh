@@ -2,7 +2,9 @@
 # betterdashcams installer for macOS and Linux (Windows: double-click install.bat).
 #
 #   bash install.sh            install or update
-#   bash install.sh --yes      don't ask before installing system packages
+#   bash install.sh --yes      don't ask anything (also BDC_INSTALL_YES=1); for
+#                              scripts and AI agents
+#   BDC_INSTALL_SEARCH=1 or 0  answer the Event Search question up front
 #
 # Detects the OS, installs Python 3.10+ and FFmpeg if missing (Homebrew on
 # macOS; apt, dnf, pacman or zypper on Linux), creates .venv, installs bdc with
@@ -18,6 +20,8 @@ VENV="$ROOT/.venv"
 BIN_DIR="$HOME/.local/bin"
 ASSUME_YES=0
 [ "${1:-}" = "--yes" ] || [ "${1:-}" = "-y" ] && ASSUME_YES=1
+[ "${BDC_INSTALL_YES:-}" = 1 ] && ASSUME_YES=1
+[ "$ASSUME_YES" = 1 ] && export BDC_INSTALL_YES=1  # passed on to install.bat
 
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n\033[1m[%s] %s\033[0m\n' "$1" "$2"; }
@@ -352,7 +356,9 @@ say ""
 say "  Optional: natural-language Event Search (\"a cyclist at night\", \"red light\")."
 say "  Needs 1-4 GB more for PyTorch now, plus about 6 GB of models on first use."
 say "  You can also install it later from the Event Search page in the app."
-if confirm "Install Event Search now?"; then
+if [ "${BDC_INSTALL_SEARCH:-}" = 0 ]; then
+    say "  Skipped (BDC_INSTALL_SEARCH=0)."
+elif [ "${BDC_INSTALL_SEARCH:-}" = 1 ] || confirm "Install Event Search now?"; then
     "$VPY" -m betterdashcams search-setup || warn "Event Search did not install; the rest works. Try again from the app."
 fi
 

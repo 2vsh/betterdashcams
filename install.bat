@@ -2,6 +2,11 @@
 setlocal EnableExtensions
 title betterdashcams installer
 
+rem install.bat --yes (or BDC_INSTALL_YES=1): no pauses or questions, for scripts
+rem and AI agents. BDC_INSTALL_SEARCH=1 or 0 answers the Event Search question.
+if /i "%~1"=="--yes" set "BDC_INSTALL_YES=1"
+if /i "%~1"=="-y" set "BDC_INSTALL_YES=1"
+
 rem Run the real installer in a child cmd so this window always stays open
 rem afterwards, even if something inside crashes or exits unexpectedly.
 if "%~1"=="--inner" goto :main
@@ -18,6 +23,7 @@ goto :outer_end
 echo  Install finished.
 :outer_end
 echo.
+if "%BDC_INSTALL_YES%"=="1" exit /b %RC%
 echo  Press any key to close this window.
 pause >nul
 exit /b %RC%
@@ -38,7 +44,7 @@ echo    3. Install bdc with transcription and the desktop app, plus GPU support
 echo       if an NVIDIA card is found
 echo    4. Add bdc to your PATH and put a "Betterdashcams" shortcut on the desktop
 echo.
-pause
+if not "%BDC_INSTALL_YES%"=="1" pause
 
 where winget >nul 2>nul
 set "HAVE_WINGET=1"
@@ -110,7 +116,7 @@ echo.
 echo  WARNING: only %FREE_GB% GB free on this drive; the install needs about %NEED_GB% GB.
 echo  Running out of space part-way leaves a broken install. Free up space first,
 echo  or press any key to try anyway.
-pause >nul
+if not "%BDC_INSTALL_YES%"=="1" pause >nul
 :space_ok
 
 rem Recovery from failed or interrupted runs: MARKER is created before installing
@@ -224,8 +230,12 @@ echo  Optional: natural-language Event Search ^("a cyclist at night", "red light
 echo  Needs about 3-4 GB more for PyTorch with CUDA now, plus about 6 GB of models
 echo  that download the first time you use it. You can also install it later from
 echo  the Event Search page in the app.
+if "%BDC_INSTALL_SEARCH%"=="0" goto :search_done
+if "%BDC_INSTALL_SEARCH%"=="1" goto :search_install
+if "%BDC_INSTALL_YES%"=="1" goto :search_install
 choice /c YN /n /m "  Install Event Search now? [Y/N] "
 if errorlevel 2 goto :search_done
+:search_install
 "%VPY%" -m betterdashcams search-setup
 if errorlevel 1 echo  Event Search did not install. The rest of bdc works; try again from the app.
 :search_done
