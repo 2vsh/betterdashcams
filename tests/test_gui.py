@@ -145,8 +145,9 @@ def test_scan_reports_progress(app, tmp_path):
 def test_empty_or_missing_card_does_not_hang(app, tmp_path):
     from betterdashcams.gui.app import MainWindow
     win = MainWindow()
-    win.ctx.set_card(str(tmp_path / "nope"))
-    assert not win.ctx.scanning and win.scan_bar.isHidden()
+    win.ctx.set_card(str(tmp_path / "nope"))  # checked off the UI thread now
+    assert wait(app, lambda: not win.ctx.scanning)
+    assert win.scan_bar.isHidden()
     assert "not found" in win.statusBar().currentMessage()
     win.ctx.set_card("")
     assert not win.ctx.scanning
@@ -335,7 +336,8 @@ def test_window_fits_a_laptop_screen(app):
                                  "the/dashcam/card/that/must/not/widen/the/window")
     win = MainWindow()
     win.show()
-    assert wait(app, lambda: not win.ctx.scanning)
+    # The (missing) card is checked off the UI thread; wait for that to report.
+    assert wait(app, lambda: "not found" in win.statusBar().currentMessage())
     assert win.minimumSizeHint().width() <= 1280, _widest(win)
     win.close()
 

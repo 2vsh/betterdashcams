@@ -185,7 +185,9 @@ Every command has `-h` with all its options.
   They keep going when you switch pages. Only one of each runs at a time:
   changing what you asked for (another card, a new hard-brake threshold)
   replaces the running one. GPS that was already read is saved every 50 clips,
-  so cancelling or quitting doesn't lose it.
+  so cancelling or quitting doesn't lose it. Cancel ends a read at once, even
+  one stuck on a failing card or a dead network share, and picking a card
+  never freezes the window while the card is slow to answer.
 
 ![Jobs panel: a finished Combine job and the Map's GPS read still running while Trips & Combine is open](docs/screenshots/jobs.png)
 * The window remembers its size, the Jobs panel and where you dragged the

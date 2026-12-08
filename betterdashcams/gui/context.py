@@ -56,6 +56,10 @@ def scan(root: str | Path, progress: ProgressFn | None = None) -> CardScan:
     return CardScan(Path(root), clips, sizes, time.monotonic() - t0)
 
 
+class _NotFound(Exception):
+    """The card folder isn't there (message is shown as is)."""
+
+
 class AppContext(QObject):
     """Passed to every page. Pages talk to each other only through this."""
 
@@ -130,14 +134,15 @@ class AppContext(QObject):
         if not card:
             self._fail("No card selected. Pick the card folder at the top (Browse…).")
             return
-        if not Path(card).is_dir():
-            self._fail(f"Card folder not found: {card}. Is the card plugged in?")
-            return
+        # Even "is it there?" runs on the worker: on a stuck card or a dead
+        # network share a stat can block for minutes and would freeze the window.
         self.scanning = True
         self.status.emit(f"Scanning {card}…")
         self.scan_progress.emit(0, 0, "Listing files…")
 
         def work(task):
+            if not Path(card).is_dir():
+                raise _NotFound(f"Card folder not found: {card}. Is the card plugged in?")
             # Raises TaskCancelled out of the scan when the user cancels it.
             return scan(card, task.progress)
 
@@ -157,7 +162,9 @@ class AppContext(QObject):
         def fail(msg: str):
             if card != self.card:
                 return
-            self._fail(f"Scan failed: {msg.splitlines()[0]}")
+            first = msg.splitlines()[0]
+            self._fail(first if first.startswith("Card folder not found") else
+                       f"Scan failed: {first}")
 
         def cancelled():
             # A newer scan of the same card replaced this one: say nothing.

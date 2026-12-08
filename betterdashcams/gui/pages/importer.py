@@ -273,7 +273,7 @@ class ImportPage(Page):
                 lambda plan, root=root: self._planned(root, plan),
                 lambda msg, root=root: self.ctx.status.emit(
                     f"Couldn't read {root}: {msg.splitlines()[0]}"),
-                key=f"plan:{root}", pool=self.pool)
+                key=f"plan:{root}")
 
     def _planned(self, root: str, plan: core.Plan):
         if root in self.present:
@@ -353,7 +353,7 @@ class ImportPage(Page):
         self.ctx.jobs.run_task(
             "Read library summary", lambda _t: load(), done,
             lambda msg: self.ctx.status.emit(f"Library: {msg.splitlines()[0]}"),
-            key="library-summary", pool=self.pool)
+            key="library-summary")
 
     def _fill_history(self):
         rows, payloads = [], []
