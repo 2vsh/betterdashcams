@@ -370,7 +370,8 @@ you asked for (another card, a new hard-brake threshold) replaces the running
 one. On the Map, trips appear as their GPS is read; the ones matching the
 dates and Drive/Parking boxes on screen are read first, and changing those
 mid-read changes what's read next without starting over. GPS already read is
-saved every 50 clips, so cancelling or quitting keeps it.
+saved every 50 clips, so cancelling or quitting keeps it. **Cancel job** ends a
+read at once, even one stuck on a failing card.
 """),
     Topic("Troubleshooting", """
 # Troubleshooting

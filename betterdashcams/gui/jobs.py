@@ -16,12 +16,13 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QObject, QProcess, QProcessEnvironment, Qt, QThreadPool, QTimer, Signal,
+    QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
@@ -100,6 +101,7 @@ class Job:
     process: QProcess | None = None
     handle: TaskHandle | None = None  # set for in-app tasks (run_task)
     key: str | None = None
+    abandon: object = None  # in-app tasks: end it now (Cancel), ignore what the worker returns
     on_progress: object = None  # in-app tasks: callable(done, total, msg) on the UI thread
     on_partial: object = None  # in-app tasks: callable(value) on the UI thread
 
@@ -170,8 +172,8 @@ class JobManager(QObject):
         return job
 
     def run_task(self, title: str, fn, on_done=None, on_error=None, *, key: str | None = None,
-                 on_progress=None, on_cancel=None, on_partial=None, quiet_for: float = 1.5,
-                 pool=None) -> Job:
+                 on_progress=None, on_cancel=None, on_partial=None,
+                 quiet_for: float = 1.5) -> Job:
         """Run ``fn(handle)`` on a worker thread as an in-app job.
 
         It joins the Jobs dock (progress, time left, Cancel) only if it is still
@@ -201,6 +203,8 @@ class JobManager(QObject):
 
         def finish(kind, value):
             _live.discard(task)
+            if job.state != RUNNING:
+                return  # cancelled earlier: an abandoned read that came back late
             if job in self._tasks:
                 self._tasks.remove(job)
             job.finished = time.monotonic()
@@ -213,7 +217,8 @@ class JobManager(QObject):
                 job.last_line = str(value).splitlines()[0] if value else "failed"
                 job.log.append(str(value))
             job.log.append(f"{job.state} after {fmt_secs(job.elapsed)}")
-            job.on_progress = job.on_partial = None  # don't keep the page's closures alive
+            # Drop the page closures so a finished job keeps nothing alive.
+            job.on_progress = job.on_partial = job.abandon = None
             if job.id:  # shown in the dock
                 self.changed.emit(job)
                 self.finished.emit(job)
@@ -230,11 +235,15 @@ class JobManager(QObject):
         _live.add(task)
         task.signals.done.connect(lambda r: finish(*r))
         task.signals.failed.connect(lambda msg: finish("error", msg))
+        job.abandon = lambda: finish("cancelled", None)
         if quiet_for <= 0:
             self._show_task(job)
         else:
             QTimer.singleShot(int(quiet_for * 1000), lambda: self._show_task(job))
-        (pool or QThreadPool.globalInstance()).start(task)
+        # Its own daemon thread, not a pool slot: a read stuck on a dead card
+        # (a stat that never returns) can be abandoned by Cancel without
+        # starving other work, and doesn't keep the app alive at quit.
+        threading.Thread(target=task.run, name=f"task:{title[:40]}", daemon=True).start()
         return job
 
     def _show_task(self, job: Job) -> None:
@@ -271,10 +280,11 @@ class JobManager(QObject):
     def cancel(self, job: Job) -> None:
         if job.in_app:
             if job.state == RUNNING:
+                # Ends now, even if the worker is stuck in a read that never
+                # returns: the worker stops at its next progress() call, and
+                # whatever it returns later is ignored.
                 job.handle.cancel()
-                job.last_line = "cancelling…"
-                if job.id:
-                    self.changed.emit(job)
+                job.abandon()
             return
         if job.state == QUEUED:
             job.state = CANCELLED

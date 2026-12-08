@@ -377,3 +377,47 @@ def test_map_draws_trips_while_reading(app, tmp_path, cache, monkeypatch):
     page.since.setDate(QDate(2000, 1, 1))
     assert page.trip_table.rowCount() == 3
     win.close()
+
+
+def test_cancel_abandons_a_stuck_read(app):
+    """A read stuck on a dead card (a stat that never returns) can't be
+    interrupted, so Cancel ends the job at once and ignores the late result."""
+    import threading
+    from betterdashcams.gui.jobs import CANCELLED, JobManager
+    jm = JobManager()
+    stuck = threading.Event()
+    got = []
+
+    def hung(task):
+        stuck.wait(30)  # never reports progress: no chance to see the cancel
+        return "late"
+
+    job = jm.run_task("Scan stuck card", hung, got.append, quiet_for=0,
+                      on_cancel=lambda: got.append("cancelled"))
+    app.processEvents()
+    jm.cancel(job)
+    assert job.state == CANCELLED and got == ["cancelled"] and not jm.tasks()
+    stuck.set()
+    time.sleep(0.2)
+    app.processEvents()
+    assert got == ["cancelled"]  # the late result is dropped
+
+
+def test_choosing_a_card_never_touches_it_on_the_ui_thread(app, tmp_path, monkeypatch):
+    import threading
+    from pathlib import Path
+    from betterdashcams.gui.context import AppContext
+    main = threading.current_thread()
+    calls = []
+    real = Path.is_dir
+
+    def spy(self):
+        if "stuck-card" in str(self):
+            calls.append(threading.current_thread() is main)
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_dir", spy)
+    ctx = AppContext()
+    ctx.set_card(str(tmp_path / "stuck-card"))
+    assert wait(app, lambda: not ctx.scanning)
+    assert calls and not any(calls)
