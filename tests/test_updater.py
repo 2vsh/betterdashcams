@@ -147,7 +147,8 @@ NEW, OLD = "b" * 40, "a" * 40
 def test_source_install_downloads_zip_over_the_folder(tmp_path, monkeypatch):
     root = tmp_path / "bdc"
     (root / "betterdashcams" / "old_module").mkdir(parents=True)
-    (root / "pyproject.toml").write_text(PYPROJECT)
+    # CRLF, as git autocrlf / write_text leave it on Windows: still "unchanged".
+    (root / "pyproject.toml").write_bytes(PYPROJECT.replace("\n", "\r\n").encode())
     (root / "betterdashcams" / "__init__.py").write_text("old")
     (root / "betterdashcams" / "gone.py").write_text("removed upstream")
     (root / "betterdashcams" / "old_module" / "x.py").write_text("")

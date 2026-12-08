@@ -549,12 +549,14 @@ def apply(st: Status | None = None) -> Status:
         new = _apply_app(st)
         _say(f"[3/3] Ready: {new} replaces {app_bundle()} when the app closes.")
         return st
-    old_pp = (root / "pyproject.toml").read_bytes()
+    def pyproject() -> bytes:  # line endings don't count (git autocrlf on Windows)
+        return (root / "pyproject.toml").read_bytes().replace(b"\r\n", b"\n")
+    old_pp = pyproject()
     if st.kind == "git":
         _apply_git(st, root)
     else:
         _apply_source(st, root)
-    changed = (root / "pyproject.toml").read_bytes() != old_pp or (st.kind == "source" and st.behind < 0)
+    changed = pyproject() != old_pp or (st.kind == "source" and st.behind < 0)
     if changed:
         _say("[3/3] pyproject.toml changed: reinstalling dependencies")
         if reinstall_deps(root) != 0:
