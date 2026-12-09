@@ -24,6 +24,11 @@ class Page(QWidget):
     title = "Page"
     description = ""
     help_button = True  # "?" in the header opens this page's Help topic (help_topics.py)
+    # The window puts the page in a scroll area, so a page taller than a laptop
+    # screen scrolls instead of pushing the window (and its bottom row of
+    # buttons) off the screen. Pages with live video opt out and keep their
+    # own minimum size small instead.
+    scrolls = True
 
     def __init__(self, ctx: AppContext, parent=None):
         super().__init__(parent)

@@ -39,7 +39,7 @@ class TripPlayer(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.view = QStackedWidget()
-        self.view.setMinimumSize(320, 180)
+        self.view.setMinimumSize(240, 135)  # small: the window must fit a 13" laptop
         self.view.setStyleSheet("background: black;")
         self.slots: list[_Slot] = []
         for _ in range(2):

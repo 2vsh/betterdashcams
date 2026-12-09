@@ -39,7 +39,7 @@ def test_f1_and_question_button_open_the_topic(app):
 
     win.show_page("Map")
     win.show_help()  # what F1 does
-    assert win.stack.currentWidget() is help_page
+    assert win.current_page() is help_page
     assert help_page.current_topic().page == "Map"
     assert "OpenStreetMap" in help_page.text.toPlainText()
 
@@ -47,7 +47,7 @@ def test_f1_and_question_button_open_the_topic(app):
     win.show_page("Trip Viewer")
     q = next(b for b in viewer.findChildren(QToolButton) if b.text() == "?")
     q.click()
-    assert win.stack.currentWidget() is help_page
+    assert win.current_page() is help_page
     assert help_page.current_topic().page == "Trip Viewer"
 
     help_page.search.setText("ffmpeg")

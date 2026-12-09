@@ -97,6 +97,8 @@ class Moment:
     def marker(self) -> dict:
         """The dict AppContext.add_timeline_markers / the Trip Viewer takes."""
         bits = [f"match {self.score:.3f}"]
+        if self.view:  # 360 footage: the view the hit was seen in may not be the one on screen
+            bits.append(f"seen in the {self.view} view")
         if self.recheck:
             bits.append(f"vision check {self.recheck.get('yes', 0):.0%} yes: "
                         f"{self.recheck.get('answer', '')}")

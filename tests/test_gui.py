@@ -315,10 +315,11 @@ def test_import_page_auto_imports_and_checks(app, tmp_path, monkeypatch):
 
 def _widest(win):
     """Which widgets make each too-wide page wide (for the failure message)."""
-    out = {"window": win.minimumSizeHint().width()}
+    hint = win.minimumSizeHint()
+    out = {"window": (hint.width(), hint.height())}
     for p in win.pages:
         w = p.minimumSizeHint().width()
-        if w > 1000:
+        if w > 1000 or p.minimumSizeHint().height() > 600:
             leaves = sorted(((c.minimumSizeHint().width(), type(c).__name__,
                               (c.text() if hasattr(c, "text") and callable(c.text) else "")[:30])
                              for c in p.findChildren(QtWidgets.QWidget)
@@ -326,6 +327,21 @@ def _widest(win):
                             reverse=True)[:6]
             out[p.title] = (w, leaves)
     return out
+
+
+# A MacBook: 1280 wide, and the window (title bar and menu bar aside) must fit
+# 1512x982 (Jace's) or a 13" Air. Qt's offscreen fonts on macOS measure bigger.
+LAPTOP_W, LAPTOP_H = 1280, (880 if sys.platform == "darwin" else 800)
+
+
+def assert_fits_laptop(win):
+    hint = win.minimumSizeHint()
+    assert hint.width() <= LAPTOP_W and hint.height() <= LAPTOP_H, _widest(win)
+    # Pages scroll rather than grow the window; still, none should need a
+    # sideways scrollbar on a laptop.
+    nav = win.nav.width()
+    for p in win.pages:
+        assert p.minimumSizeHint().width() + nav <= LAPTOP_W, (p.title, _widest(win))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Qt's offscreen platform on Windows "
@@ -340,7 +356,25 @@ def test_window_fits_a_laptop_screen(app):
     win.show()
     # The (missing) card is checked off the UI thread; wait for that to report.
     assert wait(app, lambda: "not found" in win.statusBar().currentMessage())
-    assert win.minimumSizeHint().width() <= 1280, _widest(win)
+    assert_fits_laptop(win)
+    # F1 still finds the page on screen inside its scroll area.
+    win.show_page("Map")
+    assert win.current_page().title == "Map"
+    win.close()
+
+
+def test_saved_window_bigger_than_the_screen_is_fitted(app):
+    from betterdashcams.gui.app import MainWindow
+    QSettings().clear()
+    win = MainWindow()
+    win.resize(4000, 3000)  # e.g. saved on a big monitor, or grown by a too-wide page
+    win.move(-500, -500)
+    win.fit_screen()
+    avail, hint = win.screen().availableGeometry(), win.minimumSizeHint()
+    # Offscreen "screens" are 800x600, smaller than the window can go: then its minimum.
+    assert win.width() == max(avail.width(), hint.width())
+    assert win.height() == max(avail.height() - 30, hint.height())
+    assert win.x() >= avail.left() and win.y() >= avail.top()
     win.close()
 
 
@@ -401,6 +435,11 @@ def test_viewer_shows_360_clips_as_a_flat_view(app, tmp_path, monkeypatch):
     page._trip_chosen()
     assert wait(app, lambda: page.tl is not None and page.tl.view == "front", timeout=60)
     assert page.view_box.isVisibleTo(page) and page.view_status.isVisibleTo(page)
+    if sys.platform != "win32":  # offscreen Windows fonts measure twice as wide
+        # The long trip line ("... 360 footage, front view (1/3 pieces ready)") wraps:
+        # on a MacBook it once made the window 1901 pt wide, past the screen.
+        app.processEvents()
+        assert_fits_laptop(win)
     pieces = page.tl.chunk_files
     assert pieces and all(p.parent.name == "flat360" and ".front." in p.name for p in pieces)
     # Pieces are made as a visible job; the player picks each up when ready.
@@ -532,3 +571,50 @@ def test_card_bar_switches_when_saved_card_is_gone_or_new_card_arrives(app, tmp_
         win.close()
         QSettings().remove("card")
         QSettings().remove("card/present")
+
+
+def test_card_page_counts_real_clip_lengths(app, tmp_path):
+    # Insta360 X5 recordings are up to 26 min per file: the card overview once
+    # counted every clip as one minute ("3 (0.1 h)", "Recorded 1 min").
+    from pathlib import Path
+
+    from betterdashcams.clips import parse_name
+    from betterdashcams.gui.context import AppContext, CardScan
+    from betterdashcams.gui.pages.card import CardPage
+    cam = Path("/card/DCIM/Camera01")
+    clips = [parse_name(cam / n) for n in ("VID_20261208_181530_00_002.insv",
+                                           "VID_20261208_181530_00_003.insv",
+                                           "VID_20261208_181530_00_004.insv")]
+    for c, secs in zip(clips, (1575.0, 1575.0, 450.0)):
+        c.duration = secs
+    page = CardPage(AppContext())
+    page.on_card_scanned(CardScan(Path("/card"), clips))
+    stats = dict(zip(page.stats._keys, (v.text() for v in page.stats._values)))
+    assert "3 (1.0 h)" in stats["Drive clips"]
+    assert "read from the files" in stats["Lengths"]
+    day = [page.days.item(0, c).text() for c in range(page.days.columnCount())]
+    assert day[page.days.columnCount() - 2] == "1:00:00"  # Recorded
+    lengths = [page.clips.item(r, 1).text() for r in range(page.clips.rowCount())]
+    assert sorted(lengths) == ["26:15", "26:15", "7:30"]
+
+    # A dashcam clip that was not probed still counts as a minute, and says so.
+    dash = parse_name(Path("/card/DCIM/Movie/2026_1204_125413_034200F.MP4"))
+    page.on_card_scanned(CardScan(Path("/card"), [dash]))
+    stats = dict(zip(page.stats._keys, (v.text() for v in page.stats._values)))
+    assert "1 (0.0 h)" in stats["Drive clips"] and "60 s assumed for 1 of 1" in stats["Lengths"]
+
+
+def test_map_explains_trips_without_gps():
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from betterdashcams.gui.pages.map import empty_map_text
+
+    def route(name, points=()):
+        return SimpleNamespace(points=list(points), clips=[SimpleNamespace(path=Path(name))])
+    x5 = [route("VID_20261208_181530_00_002.insv"), route("VID_20261208_190000_00_005.insv")]
+    text = empty_map_text(x5, no_gps=2)
+    assert "None of the 2 trips has GPS" in text and "GPS remote" in text
+    assert "Insta360" not in empty_map_text([route("2026_1204_125413_034200F.MP4")], 1)
+    assert "Loosen the filters" in empty_map_text([route("a.MP4", [1])], 0)
+    assert "Pick the card" in empty_map_text([], 0)

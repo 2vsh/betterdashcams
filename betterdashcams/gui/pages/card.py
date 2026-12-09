@@ -7,10 +7,18 @@ from collections import defaultdict
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
+from ...clips import DEFAULT_CLIP_SECONDS
 from ...combine.trips import DEFAULT_GAP_SECONDS, group_trips
 from ..context import CardScan
+from ..jobs import fmt_secs
 from ..widgets import DataTable, StatGrid, human_size, open_path
 from .base import Page
+
+
+def recorded(clips) -> float:
+    """Seconds of video in ``clips``: real lengths where known (Insta360 files
+    up to 26 min each), one minute for a dashcam clip that was not probed."""
+    return sum(c.duration or DEFAULT_CLIP_SECONDS for c in clips)
 
 
 class CardPage(Page):
@@ -31,7 +39,8 @@ class CardPage(Page):
         self.filter = QLineEdit(placeholderText="Filter clips (any column, e.g. 'locked', '12-04 16:', 'parking')")
         self.filter.textChanged.connect(self._apply_filter)
         self.count = QLabel()
-        self.clips = DataTable(["Start", "Seq", "Cam", "Kind", "Locked", "Size", "Folder", "File"])
+        self.clips = DataTable(["Start", "Length", "Seq", "Cam", "Kind", "Locked", "Size", "Folder",
+                                "File"])
         self.clips.doubleClicked.connect(lambda idx: self._open(idx.row()))
 
         clip_box = QWidget()
@@ -76,14 +85,19 @@ class CardPage(Page):
         size = sum(scan.sizes.values())
         cams = sorted({c.camera for c in vids})
         span = f"{vids[0].start:%Y-%m-%d %H:%M} → {vids[-1].end:%Y-%m-%d %H:%M}" if vids else "-"
+        guessed = sum(1 for c in vids if not c.duration)
         self.stats.set_items([
             ("Card", str(scan.root)), ("Span", span),
-            ("Drive clips", f"{len(drive)} ({len(drive) / 60:.1f} h)"),
-            ("Parking clips", f"{len(parking)} ({len(parking) / 60:.1f} h)"),
+            ("Drive clips", f"{len(drive)} ({recorded(drive) / 3600:.1f} h)"),
+            ("Parking clips", f"{len(parking)} ({recorded(parking) / 3600:.1f} h)"),
             ("Locked (RO)", len(locked)), ("Photos", len(photos)),
             ("Drive trips", len(trips)), ("Cameras", ", ".join(cams) or "-"),
             ("Days", len({c.start.date() for c in vids})), ("Total size", human_size(size)),
-            ("Scan time", f"{scan.seconds:.2f}s"), ("Hours assume", "60 s clips"),
+            ("Scan time", f"{scan.seconds:.2f}s"),
+            # Dashcam clips are not probed on scan (too slow for a full card): those
+            # count as one minute each. Insta360 files are read for their real length.
+            ("Lengths", "read from the files" if not guessed else
+             f"{DEFAULT_CLIP_SECONDS:.0f} s assumed for {guessed} of {len(vids)} clips"),
         ])
 
         per = defaultdict(lambda: defaultdict(list))
@@ -105,7 +119,7 @@ class CardPage(Page):
                 (f"{day:%Y-%m-%d %a}", day), len(d["drive"]), len(d["parking"]), len(d["locked"]),
                 len(d["photo"]), trip_days[day],
                 f"{first:%H:%M}" if first else "", f"{last:%H:%M}" if last else "",
-                (f"{len(v)} min", len(v)), (human_size(day_size), day_size),
+                (fmt_secs(recorded(v)), recorded(v)), (human_size(day_size), day_size),
             ])
             payloads.append(day)
         self.days.set_rows(rows, payloads)
@@ -114,7 +128,9 @@ class CardPage(Page):
         for c in scan.clips:
             sz = scan.size(c)
             rows.append([
-                (f"{c.start:%Y-%m-%d %H:%M:%S}", c.start), c.seq, c.camera, c.kind,
+                (f"{c.start:%Y-%m-%d %H:%M:%S}", c.start),
+                (fmt_secs(c.duration), c.duration or 0.0) if c.duration else ("", 0.0),
+                c.seq, c.camera, c.kind,
                 "locked" if c.locked else "", (human_size(sz), sz),
                 str(c.path.parent.relative_to(scan.root)) if c.path.is_relative_to(scan.root) else str(c.path.parent),
                 c.path.name,

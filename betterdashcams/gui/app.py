@@ -9,9 +9,9 @@ import sys
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QDockWidget, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QSplitter, QStackedWidget, QToolBar, QToolButton, QVBoxLayout,
-    QWidget,
+    QApplication, QDockWidget, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QToolBar,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
@@ -19,6 +19,17 @@ from .context import AppContext
 from .jobs import CANCELLED, DONE, FAILED, JobsPanel, fmt_secs
 from .pages import PAGES
 from .widgets import PathPicker
+
+
+def _scrolling(page: QWidget) -> QScrollArea:
+    """``page`` in a frameless scroll area: it fills the area, and scrolls only
+    when the window is smaller than the page needs (a 13" MacBook)."""
+    area = QScrollArea()
+    area.setWidget(page)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setFocusPolicy(Qt.NoFocus)  # Tab and the page's own keys go to the page
+    return area
 
 
 class MainWindow(QMainWindow):
@@ -75,7 +86,7 @@ class MainWindow(QMainWindow):
         for i, cls in enumerate(PAGES):
             page = cls(self.ctx)
             self.pages.append(page)
-            self.stack.addWidget(page)
+            self.stack.addWidget(_scrolling(page) if page.scrolls else page)
             self.nav.addItem(cls.title)
             keys = f"Ctrl+{i + 1}" if i < 9 else ""
             if cls.title == "Help":
@@ -174,9 +185,14 @@ class MainWindow(QMainWindow):
 
     def show_help(self) -> None:
         """F1: the Help topic for the page on screen (Help itself: stay)."""
-        page = self.stack.currentWidget()
+        page = self.current_page()
         if getattr(page, "title", "") != "Help":
             self.ctx.show_help(getattr(page, "title", ""))
+
+    def current_page(self):
+        """The page on screen (the stack holds scroll areas around most pages)."""
+        i = self.stack.currentIndex()
+        return self.pages[i] if 0 <= i < len(self.pages) else None
 
     def _show_page(self, i: int) -> None:
         if i < 0:
@@ -278,6 +294,24 @@ class MainWindow(QMainWindow):
             v = s.value(key)
             if v is not None:
                 sp.restoreState(v)
+        self.fit_screen()
+
+    def fit_screen(self) -> None:
+        """Shrink and move the window onto its screen's free area (a size saved
+        on a bigger monitor, or the 1280x860 default on a 13" laptop)."""
+        scr = self.screen() or QApplication.primaryScreen()
+        if scr is None or self.windowState() & (Qt.WindowMaximized | Qt.WindowFullScreen):
+            return
+        avail = scr.availableGeometry()
+        title = 30  # the frame is not known before show(); leave room for the title bar
+        w = max(min(self.width(), avail.width()), self.minimumSizeHint().width())
+        h = max(min(self.height(), avail.height() - title), self.minimumSizeHint().height())
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+        x = min(max(self.x(), avail.left()), max(avail.left(), avail.right() + 1 - w))
+        y = min(max(self.y(), avail.top()), max(avail.top(), avail.bottom() + 1 - h - title))
+        if (x, y) != (self.x(), self.y()):
+            self.move(x, y)
 
     def save_layout(self) -> None:
         s = self.ctx.settings

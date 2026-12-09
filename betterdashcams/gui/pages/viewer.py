@@ -15,8 +15,9 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QVBoxLayout,
+    QWidget,
 )
 
 from ...clips import filter_clips
@@ -53,6 +54,7 @@ class ViewerPage(Page):
     description = ("Scrub a whole trip as one video, from the raw clips or a combined video. "
                    "The timeline marks hard brakes, loud moments, keywords, speech, locked "
                    "clips and recording gaps; click anywhere to jump.")
+    scrolls = False  # the video stays out of a scroll area; the page keeps its minimum small
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
@@ -84,6 +86,9 @@ class ViewerPage(Page):
                                  "cutting). Needed for loud spikes; takes 1-2 s per clip.")
         self.find_btn.clicked.connect(self._find_highlights)
         self.source_label = QLabel()
+        # Wraps: a long trip line (360 footage adds "front view (3/105 pieces
+        # ready)") must never widen the window past a laptop screen.
+        self.source_label.setWordWrap(True)
         self.source_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         # 360 footage (Insta360): played as a flat view, reframed by FFmpeg.
         self._raw_tl: Timeline | None = None  # the 360 timeline before reframing
@@ -250,8 +255,14 @@ class ViewerPage(Page):
         tl_.addWidget(self.table_label)
         tl_.addWidget(self.table, 1)
 
+        # The trip facts grow with the trip (360 view, GPS, brakes...): let them
+        # scroll rather than raise the page's minimum height past a laptop screen.
+        info_scroll = QScrollArea()
+        info_scroll.setWidget(info_box)
+        info_scroll.setWidgetResizable(True)
+        info_scroll.setFrameShape(QFrame.NoFrame)
         right = QSplitter(Qt.Vertical)
-        right.addWidget(info_box)
+        right.addWidget(info_scroll)
         right.addWidget(tbl)
         right.setStretchFactor(0, 0)  # extra height goes to the events list, not the mini-map
         right.setStretchFactor(1, 1)
