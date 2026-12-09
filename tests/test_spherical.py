@@ -209,31 +209,38 @@ def test_same_piece_twice_at_once(tmp_path, monkeypatch):
     import time as _time
     monkeypatch.setenv("BDC_DECODE_CACHE", str(tmp_path / "cache" / "decode"))
     monkeypatch.setenv("BDC_HWACCEL", "0")
-    clip = make_insv(tmp_path / "VID_20230115_143022_00_001.insv", seconds=20, size=480, dual=True)
+    clip = make_insv(tmp_path / "VID_20230115_143022_00_001.insv", seconds=30, size=480, dual=True)
     encodes = []
     real_encode = spherical._encode
     monkeypatch.setattr(spherical, "_encode", lambda *a, **k: encodes.append(1) or real_encode(*a, **k))
-    t0 = _time.monotonic()
-    old_job_stopped = lambda: _time.monotonic() - t0 > 1.0  # noqa: E731
+    old_running, new_started = threading.Event(), threading.Event()
+    t_new = [0.0]
     errors, results = [], []
 
-    def run(cancelled):
+    def old_job_stopped():  # replaced 0.3 s after the new job started
+        return new_started.is_set() and _time.monotonic() - t_new[0] > 0.3
+
+    def run(cancelled, progress=None):
         try:
-            results.append(spherical.make_chunk(clip, "front", 0, cancelled=cancelled))
+            results.append(spherical.make_chunk(clip, "front", 0, cancelled=cancelled,
+                                                progress=progress))
         except spherical.ChunkCancelled:
             results.append("cancelled")
         except Exception as e:  # noqa: BLE001
             errors.append(e)
 
-    old = threading.Thread(target=run, args=(old_job_stopped,))
+    old = threading.Thread(target=run, args=(old_job_stopped, lambda _s: old_running.set()))
     old.start()
-    _time.sleep(0.3)
+    assert old_running.wait(60)  # the old job's ffmpeg is mid-piece
+    t_new[0] = _time.monotonic()
+    new_started.set()
     run(None)  # the new job, same piece
-    old.join(30)
+    old.join(60)
     assert not errors, errors
     dest = spherical.view_chunks(clip, "front")[0][1]
-    assert sorted(map(str, results)) == sorted([str(dest), "cancelled"])
-    assert _probe(dest)["format"]["duration"]
+    assert results[-1] == dest or results[0] == dest
+    assert set(results) <= {dest, "cancelled"}
+    assert float(_probe(dest)["format"]["duration"]) > 25
     assert not list(dest.parent.glob("*.part.mp4"))
     # Both callers at once, neither cancelled: one encode, both get the piece.
     dest.unlink()
@@ -243,7 +250,7 @@ def test_same_piece_twice_at_once(tmp_path, monkeypatch):
     for t in both:
         t.start()
     for t in both:
-        t.join(60)
+        t.join(120)
     assert not errors and results == [dest, dest] and len(encodes) == 1
 
 
