@@ -149,7 +149,7 @@ def test_flat_proxies_are_trimmed_oldest_first(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake ffmpeg is a shell script")
-def test_flat_proxy_survives_ffmpeg_flooding_stderr(monkeypatch, tmp_path):
+def test_flat_piece_survives_ffmpeg_flooding_stderr(monkeypatch, tmp_path):
     """ffmpeg printing a lot of errors while we read its progress used to
     deadlock (both sides waiting on a full pipe)."""
     from betterdashcams import ffmpeg
@@ -167,18 +167,43 @@ def test_flat_proxy_survives_ffmpeg_flooding_stderr(monkeypatch, tmp_path):
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(b"\0" * 10)
     monkeypatch.setattr(spherical, "proxy_dir", lambda: tmp_path / "proxies")
-    monkeypatch.setattr(spherical, "layout", lambda p: spherical.Layout("dfisheye", 3840, 1920))
+    monkeypatch.setattr(spherical, "layout", lambda p: spherical.Layout("dfisheye", 3840, 1920, 10.0))
     monkeypatch.setattr(spherical, "filter_graph", lambda *a, **k: "null")
+    monkeypatch.setattr(spherical, "hwaccel_args", lambda: [])
     monkeypatch.setattr(ffmpeg, "require", lambda tool="ffmpeg": str(fake))
     got = []
     import threading
     result = []
     t = threading.Thread(target=lambda: result.append(
-        spherical.flat_proxy(clip, "front", progress=got.append)), daemon=True)
+        spherical.make_chunk(clip, "front", 0, progress=got.append)), daemon=True)
     t.start()
     t.join(30)
-    assert not t.is_alive(), "flat_proxy deadlocked on a full stderr pipe"
+    assert not t.is_alive(), "make_chunk deadlocked on a full stderr pipe"
     assert result and result[0].exists() and got == [1.0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake ffmpeg is a shell script")
+def test_flat_piece_gives_up_on_a_hung_ffmpeg(monkeypatch, tmp_path):
+    """ffmpeg that stops reporting progress (a bad clip, a stuck decoder) is
+    killed and reported, not waited on forever with a black viewer."""
+    from betterdashcams import ffmpeg
+    from betterdashcams.cameras import spherical
+
+    fake = tmp_path / "ffmpeg"
+    fake.write_text("#!/bin/sh\necho out_time_us=1000000\nexec sleep 60\n")
+    fake.chmod(0o755)
+    clip = tmp_path / "clip.insv"
+    clip.write_bytes(b"\0" * 10)
+    monkeypatch.setattr(spherical, "proxy_dir", lambda: tmp_path / "proxies")
+    monkeypatch.setattr(spherical, "layout", lambda p: spherical.Layout("dual", 1920, 1920, 10.0))
+    monkeypatch.setattr(spherical, "hwaccel_args", lambda: [])
+    monkeypatch.setattr(spherical, "STALL_SECONDS", 1.0)
+    monkeypatch.setattr(ffmpeg, "require", lambda tool="ffmpeg": str(fake))
+    t0 = time.monotonic()
+    with pytest.raises(ffmpeg.FFmpegError, match="stopped making progress"):
+        spherical.make_chunk(clip, "front", 0)
+    assert time.monotonic() - t0 < 15
+    assert not spherical._procs and not list((tmp_path / "proxies").glob("*.mp4"))
 
 
 # --------------------------------------------------------------------- GUI

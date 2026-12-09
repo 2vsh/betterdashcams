@@ -26,15 +26,15 @@ def _probe(path):
 
 def make_insv(path: Path, seconds: float = 3, dual: bool = False, size: int = 160) -> Path:
     """A fake Insta360 clip: one 2:1 dual-fisheye stream, or (``dual``) two
-    square streams, one per lens. Different colours/patterns per lens so the
-    views can be told apart."""
+    square streams, one per lens, the front lens second like a real X5.
+    Different colours/patterns per lens so the views can be told apart."""
     path.parent.mkdir(parents=True, exist_ok=True)
     front = f"testsrc2=s={size}x{size}:r=10:d={seconds}"
     back = f"color=c=red:s={size}x{size}:r=10:d={seconds}"
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", front, "-f", "lavfi", "-i", back,
            "-f", "lavfi", "-i", f"sine=f=440:d={seconds}"]
     if dual:
-        cmd += ["-map", "0:v", "-map", "1:v", "-map", "2:a"]
+        cmd += ["-map", "1:v", "-map", "0:v", "-map", "2:a"]
     else:
         cmd += ["-filter_complex", "[0:v][1:v]hstack=inputs=2[v]", "-map", "[v]", "-map", "2:a"]
     cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "10",
@@ -69,11 +69,16 @@ def test_layout_from_probe():
 
 def test_filter_graph():
     g = filter_graph(Layout("dual", 2880, 2880), "rear", 1, "r1", 1280, 720, "format=yuv420p")
-    assert g.startswith("[1:v:0][1:v:1]hstack=inputs=2,v360=input=dfisheye:output=flat:yaw=0:")
+    # Front lens = second stream (X5), laid out first (left half).
+    assert g.startswith("[1:v:1][1:v:0]hstack=inputs=2,v360=input=dfisheye:output=flat:yaw=0:")
+    assert "rorder" not in g
     assert "w=1280:h=720" in g and g.endswith(",format=yuv420p[r1]")
     assert f"ih_fov={spherical.LENS_FOV:g}" in g
     assert ":yaw=-180:" in filter_graph(Layout("dfisheye"), "front")  # first lens, see VIEWS
     assert ":yaw=90:" in filter_graph(Layout("dfisheye"), "left")
+    # A camera mounted tilted back is levelled about its own side axis.
+    g = filter_graph(Layout("dual", 1920, 1920, 60.0, 42.7), "left")
+    assert ":yaw=90:pitch=42.7:rorder=pyr:" in g
     g = filter_graph(Layout("equirect"), "left")
     assert g.startswith("[0:v:0]v360=input=equirect:output=flat:yaw=-90") and "ih_fov" not in g
     assert spherical.v_fov(90, 16, 9) == pytest.approx(58.7, abs=0.1)
@@ -113,33 +118,58 @@ def test_search_indexes_every_view(tmp_path):
 
 
 # ------------------------------------------------------------------ viewer
+def test_chunk_starts():
+    assert spherical.chunk_starts(0) == [0.0]
+    assert spherical.chunk_starts(3) == [0.0]
+    assert spherical.chunk_starts(60) == [0.0, 30.0]
+    assert spherical.chunk_starts(61) == [0.0, 30.0]  # a 1 s sliver joins the last piece
+    assert spherical.chunk_starts(63) == [0.0, 30.0, 60.0]
+    assert len(spherical.chunk_starts(1575.5)) == 53  # a 26-minute X5 clip
+
+
 @needs_ffmpeg
-def test_viewer_flat_proxies(tmp_path, monkeypatch):
+def test_viewer_flat_pieces(tmp_path, monkeypatch):
     monkeypatch.setenv("BDC_DECODE_CACHE", str(tmp_path / "cache" / "decode"))
-    from betterdashcams.viewer.timeline import from_clips, spherical_media, with_view
+    monkeypatch.setattr(spherical, "CHUNK_SECONDS", 2.0)
+    from betterdashcams.viewer.timeline import (
+        from_clips, make_view_chunk, missing_chunks, next_chunk, spherical_media, with_view)
     card = tmp_path / "card" / "DCIM" / "Camera01"
-    a = make_insv(card / "VID_20230115_143022_00_001.insv")
-    make_insv(card / "VID_20230115_143025_00_002.insv", dual=True)
+    make_insv(card / "VID_20230115_143022_00_001.insv", seconds=5)
+    make_insv(card / "VID_20230115_143027_00_002.insv", seconds=3, dual=True)
     clips = scan_card(tmp_path / "card")
     assert all(c.spherical for c in clips)
+    assert [round(c.duration) for c in clips] == [5, 3]  # real lengths, not 60 s
     tl = from_clips(clips, "360 trip")
     assert len(spherical_media(tl)) == 2
-    seen = []
-    flat = with_view(tl, "left", lambda d, n, name: seen.append((d, n)))
-    assert seen[0] == (0, 2) and seen[-1] == (2, 2)
+    flat = with_view(tl, "left")
     assert flat.view == "left" and [s.offset for s in flat.segments] == [s.offset for s in tl.segments]
-    assert [s.source for s in flat.segments] == [s.source for s in tl.segments]  # GPS still from originals
-    for seg in flat.segments:
-        info = _probe(seg.media)
+    assert [s.media for s in flat.segments] == [s.media for s in tl.segments]  # GPS etc. unchanged
+    pieces = flat.chunk_files
+    assert len(pieces) == 2 + 1  # 5 s -> 0-2, 2-5 (1 s sliver joined); 3 s -> one piece
+    assert all(p.parent == tmp_path / "cache" / "flat360" for p in pieces)
+    assert missing_chunks(flat) == pieces  # planned, not made
+    # Trip time -> piece and back.
+    assert flat.media_at(3.0) == (pieces[1], 1.0)
+    assert flat.time_in_media(pieces[1], 1.0) == pytest.approx(3.0)
+    assert flat.chunk_span(pieces[1]) == (2.0, 5.0)
+    assert flat.media_at(6.0) == (pieces[2], 1.0)
+    # Watching at 3 s: the piece there first, then on, then wrap to the start.
+    assert next_chunk(flat, 3.0, pieces) == pieces[1]
+    assert next_chunk(flat, 3.0, [pieces[0], pieces[2]]) == pieces[2]
+    assert next_chunk(flat, 6.0, [pieces[0]]) == pieces[0]
+    got = []
+    for p in pieces:
+        assert make_view_chunk(flat, p, progress=got.append) == p
+    assert got and missing_chunks(flat) == []
+    for p, want in zip(pieces, (2.0, 3.0, 3.0)):
+        info = _probe(p)
         v = next(s for s in info["streams"] if s["codec_type"] == "video")
         assert (v["width"], v["height"]) == (1280, 720)
         assert any(s["codec_type"] == "audio" for s in info["streams"])
-        assert seg.media.parent == tmp_path / "cache" / "flat360"
-    # Cached: a second call reuses the file (same inode: not encoded again; its
-    # mtime is bumped so trim_proxies keeps recently watched clips).
-    p = flat.segments[0].media
-    ino = p.stat().st_ino
-    assert spherical.flat_proxy(a, "left") == p and p.stat().st_ino == ino
+        assert abs(float(info["format"]["duration"]) - want) < 0.25
+    # Cached: made again it is the same file (not encoded again).
+    ino = pieces[0].stat().st_ino
+    assert make_view_chunk(flat, pieces[0]) == pieces[0] and pieces[0].stat().st_ino == ino
     # Ordinary footage is left alone.
     flat_clip = tmp_path / "x" / "2026_1204_165445_034264F.MP4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1",
@@ -147,6 +177,84 @@ def test_viewer_flat_proxies(tmp_path, monkeypatch):
                    check=True)
     tl2 = from_clips([parse_name(flat_clip)])
     assert with_view(tl2, "rear") is tl2
+
+
+@needs_ffmpeg
+def test_make_chunk_can_be_cancelled(tmp_path, monkeypatch):
+    monkeypatch.setenv("BDC_DECODE_CACHE", str(tmp_path / "cache" / "decode"))
+    clip = make_insv(tmp_path / "VID_20230115_143022_00_001.insv", seconds=20, size=480)
+    with pytest.raises(spherical.ChunkCancelled):
+        spherical.make_chunk(clip, "front", 0, cancelled=lambda: True)
+    assert not list((tmp_path / "cache" / "flat360").glob("*.mp4"))  # no half-made piece left
+    assert not spherical._procs
+
+
+def test_split_x5_recording_gets_real_starts(tmp_path, monkeypatch):
+    """The X5 splits a long recording into ~8 GB files that all keep the
+    recording's start time in the name; each later piece starts where the
+    previous one ends."""
+    from betterdashcams.viewer import timeline
+    cam = tmp_path / "DCIM" / "Camera01"
+    cam.mkdir(parents=True)
+    for n in ("VID_20261208_181530_00_002.insv", "VID_20261208_181530_00_003.insv",
+              "VID_20261208_181530_00_004.insv", "VID_20261208_190000_00_005.insv",
+              "LRV_20261208_181530_01_002.lrv"):
+        (cam / n).write_bytes(b"x")
+    lengths = {"_002": 1800.0, "_003": 1800.0, "_004": 188.0, "_005": 60.0}
+    monkeypatch.setattr(timeline, "mp4_duration",
+                        lambda p: next(v for k, v in lengths.items() if k in Path(p).name))
+    clips = scan_card(tmp_path)
+    assert [c.path.name[-9:-5] for c in clips] == ["_002", "_003", "_004", "_005"]
+    assert [c.start.strftime("%H:%M:%S") for c in clips] == ["18:15:30", "18:45:30", "19:15:30",
+                                                             "19:00:00"][:3] + ["19:00:00"]
+    assert [c.duration for c in clips] == [1800.0, 1800.0, 188.0, 60.0]
+
+
+# ------------------------------------------------------------------ tilt (X5 trailer)
+def _x5_trailer(records: dict[int, bytes]) -> bytes:
+    """An X5-style trailer: records, then the 0x000 directory, then the
+    78-byte tail (chain stops at the directory)."""
+    import struct
+    from betterdashcams.cameras.gpsread import INSTA_MAGIC
+    body = b""
+    entries = b""
+    for rid, data in records.items():
+        entries += struct.pack("<BBII", rid >> 8, rid & 0xFF, len(data), len(body))
+        body += data + struct.pack("<HI", rid, len(data))
+    directory = entries + b"\0" * 10
+    total = len(body) + len(directory) + 78
+    tail = struct.pack("<HI", 0, len(directory)) + b"\0" * 32 + struct.pack("<I", total)
+    tail += b"\0" * (78 - 32 - len(tail)) + INSTA_MAGIC
+    return body + directory + tail
+
+
+def _imu(up=(-0.735, -0.678, 0.02), n=5000) -> bytes:
+    import struct
+    rows = b""
+    for i in range(n):
+        wob = 80 * ((i % 7) - 3)  # driving shakes it about; the mean is gravity
+        acc = [int(32768 + 1019 * u + wob) for u in up]
+        rows += struct.pack("<Q6H", i * 1000, *acc, 32760, 32770, 32768)
+    return rows
+
+
+def test_x5_trailer_directory_gps_and_tilt(tmp_path):
+    from betterdashcams.cameras.gpsread import insta360_records, insta360_tilt, read_insta360
+    import struct
+    gps = b""
+    for k in range(3):
+        gps += struct.pack("<IIHc", 1765000000 + k, 0, 0, b"A") + struct.pack("<dc", 34.5, b"N")
+        gps += struct.pack("<dc", 86.9, b"W") + struct.pack("<3d", 10.0, 90.0, 200.0)
+    imu = _imu()
+    f = tmp_path / "VID_20261208_181530_00_003.insv"
+    f.write_bytes(b"video" * 100 + _x5_trailer({0x101: b"info", 0x300: imu, 0x700: gps}))
+    recs = insta360_records(f, {0x300})
+    assert set(recs) == {0x300} and recs[0x300] == imu
+    assert len(read_insta360(f)) == 3
+    assert insta360_tilt(imu) == pytest.approx(42.7, abs=0.3)  # front lens looks up 42.7°
+    assert insta360_tilt(_imu(up=(-1, 0, 0))) == 0.0
+    assert insta360_tilt(b"\0" * 56 * 100) is None  # older 56-byte layout: not guessed
+    assert spherical.read_tilt(f) == pytest.approx(42.7, abs=0.3)
 
 
 # ------------------------------------------------------------------ export + combine

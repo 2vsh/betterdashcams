@@ -60,10 +60,16 @@ class Timeline:
     combined: Path | None = None  # set when playing one combined video
     utc_offset_hours: float | None = None
     view: str | None = None  # 360 footage: the flat view the media files show
+    # 360 footage: each original media file is played as flat pieces,
+    # media -> [(start in media, piece file)] (cameras.spherical.view_chunks).
+    # Segments keep pointing at the original file.
+    chunks: dict[Path, list[tuple[float, Path]]] = field(default_factory=dict, repr=False)
     _starts: list[float] = field(default_factory=list, repr=False)
+    _chunk_of: dict[Path, tuple[Path, float]] = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         self._starts = [s.offset for s in self.segments]
+        self._chunk_of = {f: (m, st) for m, parts in self.chunks.items() for st, f in parts}
 
     @property
     def duration(self) -> float:
@@ -80,7 +86,24 @@ class Timeline:
         for s in self.segments:
             if not out or out[-1] != s.media:
                 out.append(s.media)
+        if self.chunks:
+            out = [f for m in out for f in ([p for _, p in self.chunks[m]] if m in self.chunks else [m])]
         return out
+
+    @property
+    def chunk_files(self) -> list[Path]:
+        """Every 360 piece, in play order."""
+        return [f for f in self.media_files if f in self._chunk_of]
+
+    def chunk_span(self, piece: Path) -> tuple[float, float]:
+        """Trip time a 360 piece covers."""
+        m, st = self._chunk_of[piece]
+        parts = self.chunks[m]
+        i = next(k for k, (s0, f) in enumerate(parts) if f == piece)
+        start = self.time_in_media(piece, 0.0)
+        if i + 1 < len(parts):
+            return start, start + parts[i + 1][0] - st
+        return start, max((s.end for s in self.segments if s.media == m), default=start)
 
     def index_at(self, t: float) -> int:
         if not self.segments:
@@ -102,10 +125,18 @@ class Timeline:
     def media_at(self, t: float) -> tuple[Path, float]:
         """(file to open, position in it in seconds) for trip time ``t``."""
         seg, into = self.locate(t)
-        return seg.media, seg.media_offset + into
+        media, pos = seg.media, seg.media_offset + into
+        parts = self.chunks.get(media)
+        if parts:
+            k = max(0, bisect.bisect_right([st for st, _ in parts], pos + 1e-6) - 1)
+            return parts[k][1], pos - parts[k][0]
+        return media, pos
 
     def time_in_media(self, media: Path, pos: float) -> float:
         """Inverse of ``media_at``: trip time of position ``pos`` in ``media``."""
+        if media in self._chunk_of:
+            media, st = self._chunk_of[media]
+            pos += st
         best = None
         for s in self.segments:
             if s.media != media:
@@ -193,26 +224,55 @@ def spherical_media(tl: Timeline) -> list[Path]:
     return [m for m in tl.media_files if is_spherical(m)]
 
 
-def with_view(tl: Timeline, view: str,
-              progress: Callable[[int, int, str], None] | None = None) -> Timeline:
-    """``tl`` with every 360 media file swapped for a flat ``view`` copy
-    (``cameras.spherical.flat_proxy``, cached). Same timings, so markers,
-    GPS and transcripts line up unchanged. ``progress(done, total, name)``."""
+def with_view(tl: Timeline, view: str) -> Timeline:
+    """``tl`` playing every 360 media file as flat ``view`` pieces
+    (``cameras.spherical.view_chunks``). Only plans the pieces; nothing is
+    encoded here (``make_view_chunk`` does that, ``missing_chunks`` says
+    what is left). Same timings, so markers, GPS and transcripts line up."""
     import dataclasses
-    from ..cameras.spherical import check_view, flat_proxy
+    from ..cameras.spherical import check_view, view_chunks
     check_view(view)
     todo = spherical_media(tl)
     if not todo:
         return tl
-    swap: dict[Path, Path] = {}
-    for i, m in enumerate(todo):
-        if progress:
-            progress(i, len(todo), m.name)
-        swap[m] = flat_proxy(m, view)
-    if progress:
-        progress(len(todo), len(todo), "")
-    segs = [dataclasses.replace(s, media=swap.get(s.media, s.media)) for s in tl.segments]
-    return dataclasses.replace(tl, segments=segs, view=view, _starts=[])
+    chunks = {m: view_chunks(m, view) for m in todo}
+    chunks = {m: c for m, c in chunks.items() if c}
+    return dataclasses.replace(tl, view=view, chunks=chunks, _starts=[], _chunk_of={})
+
+
+def missing_chunks(tl: Timeline) -> list[Path]:
+    """360 pieces not made yet, in play order."""
+    out = []
+    for f in tl.chunk_files:
+        try:
+            if f.stat().st_size > 0:
+                continue
+        except OSError:
+            pass
+        out.append(f)
+    return out
+
+
+def next_chunk(tl: Timeline, t: float, missing: Iterable[Path]) -> Path | None:
+    """Which missing piece to make next for someone watching at trip time
+    ``t``: the one playing now or the next one after it, else (everything
+    ahead is done) the first missing one before it."""
+    missing = set(missing)
+    if not missing:
+        return None
+    order = [f for f in tl.chunk_files if f in missing]
+    for f in order:
+        if tl.chunk_span(f)[1] > t + 0.05:
+            return f
+    return order[0]
+
+
+def make_view_chunk(tl: Timeline, piece: Path, **kw) -> Path:
+    """Encode one planned piece (``cameras.spherical.make_chunk``)."""
+    from ..cameras.spherical import make_chunk
+    media, _st = tl._chunk_of[piece]
+    k = next(i for i, (_, f) in enumerate(tl.chunks[media]) if f == piece)
+    return make_chunk(media, tl.view or "front", k, **kw)
 
 
 def sidecar_for(video: str | os.PathLike) -> Path:

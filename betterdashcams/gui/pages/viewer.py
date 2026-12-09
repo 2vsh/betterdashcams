@@ -12,7 +12,7 @@ import bisect
 from datetime import timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
@@ -24,7 +24,10 @@ from ...combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
 from ...viewer.markers import (
     LANE_LABELS, LANES, Marker, TripData, external_markers, fmt_clock, load_trip_data,
 )
-from ...viewer.timeline import Timeline, from_clips, from_combined, spherical_media, with_view
+from ...viewer.timeline import (
+    Timeline, from_clips, from_combined, make_view_chunk, missing_chunks, next_chunk, spherical_media,
+    with_view,
+)
 from ..context import CardScan
 from ..tasks import run_bg
 from ..widgets import DataTable, PathPicker, StatGrid, colored_checkbox, open_path
@@ -88,15 +91,19 @@ class ViewerPage(Page):
         self.view_box = QComboBox()
         self.view_box.addItems(["front", "rear", "left", "right"])
         self.view_box.setCurrentText(str(s.value("viewer/view360", "front")))
-        self.view_box.setToolTip("360 clips are shown as a flat view in this direction. Each view "
-                                 "is prepared once per clip (FFmpeg) and kept in the cache.")
+        self.view_box.setToolTip("360 clips are shown as a flat view in this direction, levelled "
+                                 "with the camera's own tilt sensor. FFmpeg makes each view in "
+                                 "30-second pieces (around where you watch first) and keeps them "
+                                 "in the cache; playback starts as soon as the first piece is ready.")
         self.view_box.activated.connect(self._view_changed)
-        self._view_progress = {"msg": ""}
-        self._view_timer = QTimer(self)
-        self._view_timer.setInterval(400)
-        self._view_timer.timeout.connect(
-            lambda: self._view_progress["msg"] and self._loading(self._view_progress["msg"]))
-        for w in (self.view_label, self.view_box):
+        self._not_ready: set[Path] = set()  # 360 pieces still being made
+        self._view_job = None
+        self._view_want = {"t": 0.0, "seek": 0}  # what the piece maker should make first
+        # 360 piece-making status (progress, ETA, waiting, errors); hidden otherwise.
+        self.view_status = QLabel()
+        self.view_status.setWordWrap(True)
+        self.view_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        for w in (self.view_label, self.view_box, self.view_status):
             w.setVisible(False)
         src = QHBoxLayout()
         src.addWidget(QLabel("Trip"))
@@ -139,6 +146,7 @@ class ViewerPage(Page):
         frow_.addWidget(self.find_status)
         form.addRow(frow_)
         form.addRow(self.source_label)
+        form.addRow(self.view_status)
         self.layout_.addLayout(form)
 
         # ---------------------------------------------------------- video
@@ -151,6 +159,7 @@ class ViewerPage(Page):
             self.player.position.connect(self._on_position)
             self.player.playing_changed.connect(self._on_playing)
             self.player.error.connect(lambda m: self.ctx.status.emit(m))
+            self.player.waiting.connect(self._waiting_for_piece)
             ll.addWidget(self.player.view, 1)
         else:
             self.player = None
@@ -393,38 +402,165 @@ class ViewerPage(Page):
 
     # ------------------------------------------------------------ 360 views
     def _loaded(self, gen: int, tl: Timeline, is360: bool) -> None:
-        for w in (self.view_label, self.view_box):
+        self._stop_view_job()
+        for w in (self.view_label, self.view_box, self.view_status):
             w.setVisible(is360)
         if not is360:
             self._raw_tl = None
+            self._not_ready = set()
             self.set_timeline(tl)
             return
         self._raw_tl = tl
         self._apply_view(gen)
 
+    def _stop_view_job(self) -> None:
+        if self._view_job is not None:
+            self.ctx.jobs.cancel(self._view_job)
+            self._view_job = None
+
     def _apply_view(self, gen: int) -> None:
+        """Plan the flat pieces of the chosen view (quick: reads each clip's
+        layout and tilt), show the trip at once, then make the missing pieces
+        as a visible job, the ones around the playhead first."""
         tl, view = self._raw_tl, self.view_box.currentText()
         if tl is None:
             return
-        prog = self._view_progress
-        prog["msg"] = f"Preparing the {view} view of the 360 footage…"
-        self._loading(prog["msg"])
+        self._stop_view_job()
+        self._loading(f"Reading the 360 clips for the {view} view…")
+        self._set_view_status(f"Reading the 360 clips for the {view} view…")
 
-        def step(done: int, total: int, name: str) -> None:
-            prog["msg"] = (f"Preparing the {view} view of the 360 footage: clip {done + 1} of "
-                           f"{total} ({name}). Done once per clip, then cached.") if name else ""
+        def plan(_task):
+            ntl = with_view(tl, view)
+            return ntl, missing_chunks(ntl)
 
-        def finish(ntl):
-            self._view_timer.stop()
+        def planned(r):
+            if gen != self._gen:
+                return
+            ntl, missing = r
+            self._not_ready = set(missing)
+            self.set_timeline(ntl)
+            if missing:
+                self._start_view_job(gen, ntl, missing)
+            else:
+                self._set_view_status(f"{view.capitalize()} view: all {len(ntl.chunk_files)} pieces "
+                                      "are cached.")
+
+        self.ctx.jobs.run_task(f"Read 360 clips for the {view} view", plan, planned,
+                               lambda err: self._view_failed(gen, err), key="viewer-open",
+                               on_cancel=lambda: self._failed(gen, "Cancelled"))
+
+    def _start_view_job(self, gen: int, ntl: Timeline, missing: list[Path]) -> None:
+        from ...cameras.spherical import ChunkCancelled
+        from ..tasks import TaskCancelled
+        view = ntl.view or "front"
+        want = self._view_want = {"t": self._now(), "seek": 0}
+        total_secs = sum(b - a for a, b in map(ntl.chunk_span, missing)) or 1.0
+        n_all, n_missing = len(ntl.chunk_files), len(missing)
+        clock = {"t0": 0.0, "done": 0.0}
+        import time as _time
+
+        def work(task):
+            left = list(missing)
+            done_secs, made = 0.0, 0
+            clock["t0"] = _time.monotonic()
+            while left:
+                piece = next_chunk(ntl, want["t"], left)
+                a, b = ntl.chunk_span(piece)
+                seek0 = want["seek"]
+                msg = (f"{view} view: piece {made + 1} of {n_missing} "
+                       f"({fmt_clock(a)}–{fmt_clock(b)} of the trip)")
+
+                def prog(sec, base=done_secs, msg=msg):
+                    clock["done"] = base + sec
+                    task.progress(int(base + sec), int(total_secs), msg)
+
+                def stop(piece=piece, seek0=seek0):
+                    if task.cancelled:
+                        return True
+                    # The user jumped elsewhere: switch to the piece there now.
+                    return want["seek"] != seek0 and next_chunk(ntl, want["t"], left) != piece
+
+                task.progress(int(done_secs), int(total_secs), msg)
+                try:
+                    make_view_chunk(ntl, piece, progress=prog, cancelled=stop)
+                except ChunkCancelled:
+                    if task.cancelled:
+                        raise TaskCancelled()
+                    continue
+                left.remove(piece)
+                made += 1
+                done_secs += b - a
+                task.partial(piece)
+            return made
+
+        def progress(done, total, msg):
+            if gen != self._gen:
+                return
+            el = _time.monotonic() - clock["t0"]
+            speed = clock["done"] / el if el > 2 and clock["done"] > 0 else 0.0
+            eta = f", about {fmt_clock((total_secs - clock['done']) / speed)} left" if speed else ""
+            rate = f" at {speed:.1f}× real time" if speed else ""
+            ready = n_all - len(self._not_ready)
+            self._set_view_status(
+                f"Making the {msg}. {ready} of {n_all} pieces ready; "
+                f"{fmt_clock(clock['done'])} of {fmt_clock(total_secs)} still to make done{rate}{eta}. "
+                "Plays as soon as the piece you're at is ready.")
+
+        def piece_ready(piece):
+            if gen != self._gen:
+                return
+            self._not_ready.discard(piece)
+            if self.player:
+                self.player.media_ready(piece)
+            self._show_source()
+
+        def done(made):
+            self._view_job = None
             if gen == self._gen:
-                self.set_timeline(ntl)
+                el = _time.monotonic() - clock["t0"]
+                self._set_view_status(f"{view.capitalize()} view ready for the whole trip "
+                                      f"({made} pieces made in {fmt_clock(el)}, cached for next time).")
+                self._show_source()
 
-        def fail(err):
-            self._view_timer.stop()
+        def cancelled():
+            self._view_job = None
+            if gen == self._gen:
+                self._set_view_status(
+                    f"Stopped making the {view} view: {n_all - len(self._not_ready)} of {n_all} "
+                    "pieces ready. Pick the view again to carry on.", warn=True)
+
+        self._view_job = self.ctx.jobs.run_task(
+            f"Make the {view} view of 360 footage ({ntl.title})", work, done,
+            lambda err: self._view_failed(gen, err), key="viewer-360", on_progress=progress,
+            on_partial=piece_ready, on_cancel=cancelled, quiet_for=0.0)
+
+    def _set_view_status(self, text: str, warn: bool = False) -> None:
+        self.view_status.setText(f"<span style='color:#c33'>{text}</span>" if warn else text)
+
+    def _view_failed(self, gen: int, err: str) -> None:
+        self._view_job = None
+        if gen != self._gen:
+            return
+        line = err.strip().splitlines()[0] if err.strip() else "unknown error"
+        self._set_view_status(f"Couldn't make the 360 view: {line}", warn=True)
+        if self.tl is None or self.tl.view is None:
             self._failed(gen, err)
+        else:
+            self._show_source()
+        self.ctx.status.emit(f"360 view failed: {line}")
 
-        self._view_timer.start()
-        run_bg(lambda: with_view(tl, view, step), finish, fail)
+    def _waiting_for_piece(self, piece) -> None:
+        if piece is None or not self.tl or piece not in self.tl.chunk_files:
+            return
+        a, b = self.tl.chunk_span(piece)
+        if self._view_job is None:
+            self._set_view_status(f"The {self.tl.view} view of {fmt_clock(a)}–{fmt_clock(b)} isn't "
+                                  "made. Pick the view again to make it.", warn=True)
+        else:
+            self._view_want["t"] = a
+            self._view_want["seek"] += 1
+            self._set_view_status(f"Waiting for the {self.tl.view} view of {fmt_clock(a)}–"
+                                  f"{fmt_clock(b)}: it's being made now and plays as soon as it's ready.")
 
     def _view_changed(self, _i: int = 0) -> None:
         self.ctx.settings.setValue("viewer/view360", self.view_box.currentText())
@@ -442,7 +578,7 @@ class ViewerPage(Page):
         self.bar.set_data(self.data)
         self.route.set_data(self.data)
         if self.player:
-            self.player.set_timeline(tl)
+            self.player.set_timeline(tl, self._not_ready if tl.chunks else ())
         self._refresh_table()
         self._show_source()
         self._update_buttons()
@@ -482,7 +618,9 @@ class ViewerPage(Page):
             end = tl.wall_at(tl.duration)
             bits.append(f"{tl.start:%Y-%m-%d %H:%M:%S} → {end:%H:%M:%S}" if end else "")
         if tl.view:
-            bits.append(f"360 footage, {tl.view} view")
+            n = len(tl.chunk_files)
+            ready = n - len(self._not_ready & set(tl.chunk_files))
+            bits.append(f"360 footage, {tl.view} view" + (f" ({ready}/{n} pieces ready)" if n and ready < n else ""))
         if locked:
             bits.append(f"{locked} locked")
         if gaps:
@@ -691,6 +829,8 @@ class ViewerPage(Page):
         if not self.tl:
             return
         t = min(max(t, 0.0), self.tl.duration)
+        self._view_want["t"] = t
+        self._view_want["seek"] += 1
         if self.player:
             self.player.seek(t)
         else:
@@ -746,6 +886,7 @@ class ViewerPage(Page):
         self.play_btn.setEnabled(has and self.player is not None)
 
     def _on_position(self, t: float) -> None:
+        self._view_want["t"] = t
         self.bar.set_position(t)
         self.route.set_position(t)
         self._show_info(t)

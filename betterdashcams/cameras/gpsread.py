@@ -445,11 +445,19 @@ def read_tesla(path: str | os.PathLike, tracks: list[mp4.Track]) -> list[Point] 
 INSTA_MAGIC = b"8db42d694ccc418790edff439fe026bf"
 
 
-def insta360_records(path: str | os.PathLike) -> dict[int, bytes]:
+def insta360_records(path: str | os.PathLike, want: set[int] | None = None) -> dict[int, bytes]:
     """Records of the Insta360 trailer (id -> data), walked from the end like
     ExifTool's ProcessInsta360: the last 78 bytes are (id, len) of the last
     record, the trailer length at byte 38 and a 32-byte magic; each record's
-    data is followed by its 6-byte (id uint16 LE, len uint32 LE) footer."""
+    data is followed by its 6-byte (id uint16 LE, len uint32 LE) footer.
+
+    Newer cameras (X5, checked on a real card) end the chain after a few
+    records: record 0x000 is then a directory of 10-byte entries (type, format,
+    len uint32 LE, offset uint32 LE from the trailer start), where the record
+    id is ``type << 8 | format`` (0x300 motion, 0x700 GPS ...).
+
+    ``want``: only read these ids (the motion record of a long clip is tens of
+    MB); None reads every record."""
     out: dict[int, bytes] = {}
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -470,8 +478,9 @@ def insta360_records(path: str | os.PathLike) -> dict[int, bytes]:
             epos -= n
             if epos + trailer_len < 0 or n == 0:
                 break
-            f.seek(end + epos)
-            out.setdefault(rid, f.read(n))
+            if want is None or rid in want or rid == 0:
+                f.seek(end + epos)
+                out.setdefault(rid, f.read(n))
             epos -= 6
             if epos + trailer_len < 0:
                 break
@@ -479,7 +488,62 @@ def insta360_records(path: str | os.PathLike) -> dict[int, bytes]:
             footer = f.read(6)
             if len(footer) < 6:
                 break
+        start = end - trailer_len
+        for rid, (n, off) in insta360_directory(out.get(0, b"")).items():
+            if rid in out or (want is not None and rid not in want):
+                continue
+            if off + n > trailer_len:
+                continue
+            f.seek(start + off)
+            out[rid] = f.read(n)
+    if want is not None and 0 not in want:
+        out.pop(0, None)
     return out
+
+
+def insta360_directory(data: bytes) -> dict[int, tuple[int, int]]:
+    """Record 0x000 of newer Insta360 trailers: id -> (length, offset from
+    the trailer start). Empty entries are skipped."""
+    out: dict[int, tuple[int, int]] = {}
+    for i in range(0, len(data) - 9, 10):
+        rtype, fmt, n, off = struct.unpack("<BBII", data[i:i + 10])
+        if n and (rtype or fmt):
+            out.setdefault(rtype << 8 | fmt, (n, off))
+    return out
+
+
+def insta360_tilt(data: bytes) -> float | None:
+    """How far (degrees) the front lens looks above the horizon, from the
+    camera's motion record (0x300) averaged over the clip: the mean
+    accelerometer reading is gravity, as driving accelerates both ways.
+
+    X5 layout (checked on a real card, about 1000 samples a second): 20-byte
+    samples, uint64 timestamp then six offset-binary uint16 (accel x y z, gyro
+    x y z). The front lens (the second video stream, the left half of the
+    camera's own LRV preview) looks along -y. Other layouts: None."""
+    import math
+    from array import array
+    import sys
+    if len(data) < 2000 or len(data) % 20:
+        return None
+    a = array("H")
+    a.frombytes(data)
+    if sys.byteorder == "big":
+        a.byteswap()
+    step = 10 * max(1, len(data) // 20 // 20000)  # ~20000 samples is plenty
+    sums = [0.0, 0.0, 0.0]
+    count = 0
+    for j in range(3):
+        col = a[4 + j::step]
+        sums[j] = sum(col) - 32768 * len(col)
+        count = len(col)
+    if not count:
+        return None
+    gx, gy, gz = (v / count for v in sums)
+    g = math.sqrt(gx * gx + gy * gy + gz * gz)
+    if not 300 <= g <= 5000:  # not a gravity reading in any sensible unit
+        return None
+    return round(math.degrees(math.asin(max(-1.0, min(1.0, -gy / g)))), 1)
 
 
 def parse_insta360_gps(data: bytes) -> list[Point]:
@@ -507,7 +571,7 @@ def parse_insta360_gps(data: bytes) -> list[Point]:
 
 
 def read_insta360(path: str | os.PathLike) -> list[Point] | None:
-    recs = insta360_records(path)
+    recs = insta360_records(path, {0x700})
     if not recs:
         return None
     return parse_insta360_gps(recs.get(0x700, b""))

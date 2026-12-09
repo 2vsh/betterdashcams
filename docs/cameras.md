@@ -53,9 +53,14 @@ Azdome, DDPAI ...). `BDC_EXIFTOOL=0` turns it off. It is not bundled.
 front, rear, left or right with FFmpeg's `v360` filter:
 
 * **Trip Viewer**: a "360 view" picker appears for 360 trips. Qt can't reframe
-  while playing, so each clip gets a 720p flat copy per view, made once and
-  kept in the cache folder (`.../betterdashcams/flat360`). Timings are
-  unchanged, so GPS, events and transcripts line up.
+  while playing, so each clip is made into 720p flat pieces of 30 s per view
+  (`make_chunk`), kept in the cache folder (`.../betterdashcams/flat360`,
+  trimmed to 20 GB). The trip opens at once; pieces are made as a visible job
+  (progress, speed, time left, Cancel), the one at the playhead first, and
+  playback waits on a piece that isn't ready yet. FFmpeg decodes with the
+  hardware where it can (VideoToolbox on Macs; `BDC_HWACCEL=0` turns it off)
+  and gives up after 120 s without progress. Timings are unchanged, so GPS,
+  events and transcripts line up.
 * **Event Search**: every 360 clip is indexed in all four views (`<stem>@front`,
   `@rear` ...), so "a car passing on my left" can be found. Results say which
   view matched (`Moment.view`) and the vision re-check looks at that view.
@@ -66,10 +71,32 @@ front, rear, left or right with FFmpeg's `v360` filter:
 
 Layouts handled: one 2:1 dual-fisheye stream, two square per-lens streams
 (hstacked first), a single fisheye, or equirectangular exports (spherical
-metadata). Assumptions not yet checked on a real Insta360 file: the first
-lens / left half is the front (`FRONT_IS_FIRST_LENS`), lenses see 200 degrees
-(`LENS_FOV`). If a real clip looks backwards or zoomed, those two constants
-are the fix.
+metadata).
+
+Checked on a real Insta360 X5 card (Dec 2026):
+
+* Each `.insv` holds two 1920x1920 HEVC streams plus AAC; the **second
+  stream is the front lens** (`DUAL_FRONT_STREAM`; the camera's own
+  `LRV_..._01_` preview, 1664x832 H.264 dual fisheye, puts it on the left).
+  "Front" is whichever lens faced forward when mounted: if yours faced back,
+  pick "rear".
+* Long recordings are split into ~8 GB files (`_002`, `_003` ...) that all keep
+  the recording's start time in the name; `scan_card` reads each clip's real
+  length from the MP4 and starts each later piece where the one before ends.
+* The trailer's record chain stops after a few records; record 0x000 is a
+  directory of 10-byte entries (type, format, length, offset from the trailer
+  start; id = type << 8 | format). `insta360_records` reads it.
+* Record 0x300 (motion) is 20-byte samples at ~1 kHz: uint64 timestamp and six
+  offset-binary uint16 (accel x y z, gyro x y z, ~1019 counts per g). The
+  front lens looks along -y. The mean accelerometer reading is gravity, which
+  gives how far the camera is tilted (`Layout.tilt`, e.g. 43 degrees on a
+  roof mount); `v360` levels it (`pitch` with `rorder=pyr`). Combined trips
+  lose the trailer, so they are not levelled.
+* No GPS record (0x700) unless the camera was paired with Insta360's GPS
+  Preview Remote or the phone app while recording (the X5 has no GPS itself).
+
+Lens field of view (`LENS_FOV` = 200) and older one-stream `.insv` files are
+still from the format descriptions.
 
 ## Not done yet / follow-ups
 

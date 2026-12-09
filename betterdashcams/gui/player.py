@@ -27,12 +27,14 @@ class _Slot:
     media: Path | None = None
     ready: bool = False
     pending: float | None = None  # seconds to seek to once loaded
+    waiting: bool = False  # a 360 piece that isn't made yet (media_ready loads it)
 
 
 class TripPlayer(QObject):
     position = Signal(float)  # trip time, about 25 times a second while playing
     playing_changed = Signal(bool)
     error = Signal(str)
+    waiting = Signal(object)  # Path of a 360 piece playback is waiting for (None: not waiting)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,6 +53,9 @@ class TripPlayer(QObject):
             self.slots.append(slot)
         self.active = self.slots[0]
         self.tl: Timeline | None = None
+        # 360 pieces still being made: kept off the players until media_ready.
+        # Filled by the owner (no file checks here: this is the UI thread).
+        self.not_ready: set[Path] = set()
         self.playing = False
         self.rate = 1.0
         self._last_t = 0.0
@@ -59,13 +64,15 @@ class TripPlayer(QObject):
         self._timer.start()
 
     # ------------------------------------------------------------- public
-    def set_timeline(self, tl: Timeline | None) -> None:
+    def set_timeline(self, tl: Timeline | None, not_ready=()) -> None:
+        """``not_ready``: 360 pieces of ``tl`` still being made."""
         self.pause()
         for s in self.slots:
             s.player.stop()
             s.player.setSource(QUrl())
-            s.media, s.ready, s.pending = None, False, None
+            s.media, s.ready, s.pending, s.waiting = None, False, None, False
         self.tl = tl
+        self.not_ready = set(not_ready)
         self._last_t = 0.0
         if tl and tl.segments:
             self.seek(0.0)
@@ -127,6 +134,18 @@ class TripPlayer(QObject):
             return self._last_t
         return self.tl.time_in_media(s.media, s.player.position() / 1000.0)
 
+    def media_ready(self, media: Path) -> None:
+        """A 360 piece has been made: load it where playback waits for it."""
+        self.not_ready.discard(media)
+        for s in self.slots:
+            if s.waiting and s.media == media:
+                self._load(s, media, s.pending or 0.0)
+        if self.active.media == media:
+            self.waiting.emit(None)
+
+    def waiting_for(self) -> Path | None:
+        return self.active.media if self.active.waiting else None
+
     # ------------------------------------------------------------ internals
     def _load(self, slot: _Slot, media: Path, pos: float) -> None:
         # stop() and setSource() report status changes of the *old* file right
@@ -134,8 +153,14 @@ class TripPlayer(QObject):
         # "loaded" would swallow the pending seek.
         slot.player.stop()
         slot.player.setPlaybackRate(self.rate)
+        if media in self.not_ready:
+            slot.player.setSource(QUrl())
+            slot.media, slot.ready, slot.pending, slot.waiting = media, False, pos, True
+            if slot is self.active:
+                self.waiting.emit(media)
+            return
         slot.player.setSource(QUrl.fromLocalFile(str(media)))
-        slot.media, slot.ready, slot.pending = media, False, pos
+        slot.media, slot.ready, slot.pending, slot.waiting = media, False, pos, False
 
     def _set_pos(self, slot: _Slot, pos: float) -> None:
         if slot.ready:
@@ -148,6 +173,7 @@ class TripPlayer(QObject):
         old = self.active
         self.active = slot
         self.view.setCurrentWidget(slot.widget)
+        self.waiting.emit(slot.media if slot.waiting else None)
         if old.player.playbackState() == QMediaPlayer.PlayingState:
             old.player.pause()
         if self.playing and slot.ready:
