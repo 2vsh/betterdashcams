@@ -416,8 +416,16 @@ class MapCanvas(QWidget):
             self._paint_busy(p)
         elif not self.routes:
             p.setPen(QColor("#495057"))
-            p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap,
-                       "No routes to show.\nPick the card at the top, or loosen the filters.")
+            p.drawText(self.rect().adjusted(20, 0, -20, 0), Qt.AlignCenter | Qt.TextWordWrap,
+                       self.empty_text)
+
+    empty_text = "No routes to show.\nPick the card at the top, or loosen the filters."
+
+    def set_empty_text(self, text: str) -> None:
+        """What the map says when there are no routes to draw."""
+        if text != self.empty_text:
+            self.empty_text = text
+            self.update()
 
     def set_busy(self, busy: tuple[str, str, float | None] | None) -> None:
         if busy != self.busy:

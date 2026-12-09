@@ -43,9 +43,26 @@ def _parking_setting(index) -> bool | None:
         return None
 
 
+def card_clip_indexed(index, clip) -> bool:
+    """Whether ``clip`` is in ``index``: a 360 clip only once every flat view
+    is (each view is its own entry, "<stem>@front" ...)."""
+    from ...search.build import SEARCH_VIEWS
+    from ...search.index import clip_key
+    have = index.views(clip_key(clip.path))
+    if getattr(clip, "spherical", False) or clip.path.suffix.lower() == ".insv":
+        return set(SEARCH_VIEWS) <= have
+    return "" in have
+
+
 def _has_parking(index) -> bool:
     from ...search.query import is_parking
     return any(is_parking(src.meta) for src in getattr(index, "sources", None) or [])
+
+
+def _clip_name(m) -> str:
+    """The clip a hit is in; for 360 footage also the view it was seen in."""
+    name = Path(m.clip_source or m.source).name
+    return f"{name} ({m.view} view)" if getattr(m, "view", None) else name
 
 
 class SearchPage(Page):
@@ -446,10 +463,12 @@ class SearchPage(Page):
             items = [("Videos indexed", st["videos"]), ("Frames", f"{st['frames']:,}"),
                      ("Footage", fmt_secs(st["seconds"])), ("Index size", human_size(st["bytes"])),
                      ("Model", (st["model"] or "-").split("/")[-1])]
+            if st.get("videos_360"):
+                items.append(("360 clips", f"{st['videos_360']} (4 views each)"))
             scan = self.ctx.scan
             if scan:
                 vids = [c for c in scan.videos if c.kind == "drive"]
-                done = sum(1 for c in vids if c.path.stem in idx.by_stem)
+                done = sum(1 for c in vids if card_clip_indexed(idx, c))
                 items.append(("Card drive clips indexed", f"{done}/{len(vids)}"))
             if st["other_model_videos"]:
                 items.append(("Other-model videos (ignored)", st["other_model_videos"]))
@@ -796,7 +815,7 @@ class SearchPage(Page):
                 m.rank, (when, m.time or ""), (f"{m.score:.3f}", m.score), (f"{m.prob:.0%}", m.prob),
                 (vis, yv if isinstance(yv, float) and not math.isnan(yv) else -1),
                 (f"{m.speed_kmh:.0f}" if m.speed_kmh is not None else "", m.speed_kmh if m.speed_kmh is not None else -1),
-                m.braking, m.said[:80], Path(m.clip_source or m.source).name,
+                m.braking, m.said[:80], _clip_name(m),
                 (fmt_secs(m.clip_offset), m.clip_offset),
                 (fmt_secs(m.combined_offset) if m.combined_offset is not None else "",
                  m.combined_offset if m.combined_offset is not None else -1),
@@ -806,7 +825,8 @@ class SearchPage(Page):
         self.gallery.setGridSize(QSize(266, 190))
 
     def _tooltip(self, m) -> str:
-        lines = [f"{m.time}  ({m.kind})", f"{m.clip_source or m.source} @ {m.clip_offset:.1f} s",
+        lines = [f"{m.time}  ({m.kind})", f"{m.clip_source or m.source} @ {m.clip_offset:.1f} s"
+                 + (f", {m.view} view (360)" if m.view else ""),
                  f"score {m.score:.4f} (raw {m.raw_score:.4f}), model match {m.prob:.1%}"]
         if m.combined_offset is not None:
             lines.append(f"combined video @ {fmt_secs(m.combined_offset)}")
@@ -880,7 +900,7 @@ class SearchPage(Page):
             if k == m.frame:
                 lab.setStyleSheet("border: 2px solid palette(highlight);")
             self.strip.addWidget(lab)
-        items = [("When", (m.time or "?").replace("T", " ")), ("Clip", Path(m.clip_source or m.source).name),
+        items = [("When", (m.time or "?").replace("T", " ")), ("Clip", _clip_name(m)),
                  ("In clip", f"{m.clip_offset:.1f} s"), ("Span", f"{m.start:.0f}–{m.end:.0f} s"),
                  ("Score", f"{m.score:.4f}"), ("Model match", f"{m.prob:.1%}"),
                  ("Speed", f"{m.speed_kmh:.0f} km/h" if m.speed_kmh is not None else "no GPS"),

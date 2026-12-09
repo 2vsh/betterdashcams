@@ -104,6 +104,12 @@ Checked on a real Insta360 X5 card (Dec 2026):
   lose the trailer and keep the clips' median tilt in their `comment` tag.
 * No GPS record (0x700) unless the camera was paired with Insta360's GPS
   Preview Remote or the phone app while recording (the X5 has no GPS itself).
+  The Map page says so instead of "pick the card".
+* In the app: the Card page counts each file's real length (hours, Recorded
+  per day, a Length column); dashcam clips, which are not probed on scan, still
+  count a minute each and the page says how many. Event Search counts a 360 clip
+  once (not once per view), calls a card clip indexed only when all four views
+  are, and names the view each hit was seen in.
 
 Lens field of view (`LENS_FOV` = 200) and older one-stream `.insv` files are
 still from the format descriptions.

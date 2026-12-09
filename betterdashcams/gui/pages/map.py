@@ -32,6 +32,21 @@ MAP_LANES = ["moment", "brake", "locked", "search"]
 QUICK_RANGES = [("All", None), ("7 days", 7), ("30 days", 30), ("90 days", 90), ("1 year", 365)]
 
 
+def empty_map_text(routes, no_gps: int) -> str:
+    """Why the map has nothing to draw: no card, trips without GPS (an Insta360
+    without its GPS remote), or filters that hide every route."""
+    if not routes:
+        return "No routes to show.\nPick the card at the top, or loosen the filters."
+    if no_gps < len(routes):
+        return "No routes to show.\nLoosen the filters (dates, Drive / Parking, Near)."
+    text = (f"None of the {len(routes)} trips has GPS, so there are no routes to draw."
+            if len(routes) > 1 else "This trip has no GPS, so there is no route to draw.")
+    if any(c.path.suffix.lower() == ".insv" for r in routes for c in r.clips):
+        text += ("\nInsta360 cameras save GPS only while the GPS remote or the phone app is "
+                 "connected during recording.")
+    return text
+
+
 class MapPage(Page):
     title = "Map"
     description = ("Every trip's GPS route on one map. Filter by date, place (e.g. near Home) "
@@ -738,6 +753,7 @@ class MapPage(Page):
         last = max((r.start for r in shown), default=None)
         files, size = self.tiles.disk_usage() if self.tiles_box.isChecked() else (0, 0)
         no_gps = sum(1 for r in all_ if not r.points)
+        self.canvas.set_empty_text(empty_map_text(all_, no_gps))
         self.summary.set_items([
             ("Trips shown", f"{len(shown)} of {len(all_)}" + (f" ({no_gps} without GPS)"
                                                               if no_gps else "")),

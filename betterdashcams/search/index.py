@@ -36,6 +36,12 @@ def clip_key(path: str | Path) -> str:
     return Path(path).stem
 
 
+def video_key(stem: str) -> str:
+    """The video an index entry belongs to: a 360 clip is indexed once per flat
+    view ("<stem>@rear", see build.per_view), all four from the same file."""
+    return stem.split("@", 1)[0]
+
+
 def meta_path(index_dir: str | Path, stem: str) -> Path:
     return Path(index_dir) / f"{stem}.json"
 
@@ -198,6 +204,10 @@ class Index:
                                           for i, s in enumerate(self.sources)]) \
             if self.sources else np.zeros(0, np.int32)
         self.by_stem = {s.stem: s for s in self.sources}
+        self._views: dict[str, set[str]] = {}
+        for s in self.sources:
+            base, _, view = s.stem.partition("@")
+            self._views.setdefault(base, set()).add(view)
 
     def __len__(self) -> int:
         return len(self.emb)
@@ -206,12 +216,24 @@ class Index:
         s = self.sources[int(self.row_source[row])]
         return s, row - s.row0
 
+    def views(self, stem: str) -> set[str]:
+        """Which entries a video has: {""} for ordinary video, the 360 view
+        names ("front", "rear", ...) for a 360 clip indexed per view."""
+        return self._views.get(stem, set())
+
     def stats(self) -> dict:
+        """Counts per video file: a 360 clip's four view entries are one video
+        and its footage counts once ("views_360" says how many such clips)."""
         frames = len(self)
-        secs = sum(float(s.meta.get("duration") or 0) for s in self.sources)
+        secs: dict[str, float] = {}
+        for s in self.sources:
+            k = video_key(s.stem)
+            secs[k] = max(secs.get(k, 0.0), float(s.meta.get("duration") or 0))
         size = sum(f.stat().st_size for f in self.dir.glob("*.npz")) if self.dir.is_dir() else 0
-        return {"videos": len(self.sources), "frames": frames, "seconds": secs, "bytes": size,
-                "model": self.model_id, "other_model_videos": self.skipped_other_model}
+        return {"videos": len(secs), "frames": frames, "seconds": sum(secs.values()),
+                "bytes": size, "model": self.model_id,
+                "other_model_videos": self.skipped_other_model,
+                "videos_360": sum(1 for v in self._views.values() if v - {""})}
 
 
 def iter_index_stems(index_dir: str | Path) -> Iterable[str]:

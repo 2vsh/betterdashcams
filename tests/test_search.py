@@ -399,3 +399,43 @@ def test_embedder_tensor_preprocessing_matches_pil(tmp_path):
     emb._tensor_ok = False
     b = emb.images(ims)
     assert np.abs(a.astype(np.float32) - b.astype(np.float32)).max() < 2e-3
+
+
+def test_360_clip_counts_once_in_index_stats(tmp_path):
+    # A 360 clip is indexed once per flat view ("<stem>@rear"): the page still
+    # counts it as one video with its footage once, and a card clip is "indexed"
+    # only when every view is (a stopped run may have done just the front).
+    from pathlib import Path
+
+    from betterdashcams.clips import parse_name
+    from betterdashcams.search.build import SEARCH_VIEWS
+    from betterdashcams.search.index import video_key, write_entry
+
+    def entry(stem, secs):
+        write_entry(tmp_path, stem, {"model": FakeEmbedder.model_id, "duration": secs,
+                                     "source": f"/card/{video_key(stem)}"},
+                    times=[0.0, 1.0], emb=np.ones((2, 3)), speed=[np.nan, np.nan],
+                    thumbs=[b"a", b"b"])
+    entry("2026_1204_125413_034200F", 60)
+    for v in SEARCH_VIEWS:
+        entry(f"VID_20261208_181530_00_002@{v}", 900)
+    entry("VID_20261208_182430_00_003@front", 600)
+    idx = Index(tmp_path)
+    st = idx.stats()
+    assert (st["videos"], st["seconds"], st["videos_360"]) == (3, 60 + 900 + 600, 2)
+    assert idx.views("VID_20261208_181530_00_002") == set(SEARCH_VIEWS)
+    assert idx.views("2026_1204_125413_034200F") == {""}
+
+    pytest.importorskip("PySide6.QtWidgets")
+    from betterdashcams.gui.pages.search import _clip_name, card_clip_indexed
+    cam = Path("/card/DCIM/Camera01")
+    indexed = {n: card_clip_indexed(idx, parse_name(cam / n)) for n in (
+        "VID_20261208_181530_00_002.insv", "VID_20261208_182430_00_003.insv",
+        "2026_1204_125413_034200F.MP4", "2026_1204_125513_034201F.MP4")}
+    assert list(indexed.values()) == [True, False, True, False]
+
+    hit = query.Moment(query="a cyclist", source="/card/VID_20261208_181530_00_002.insv",
+                       stem="VID_20261208_181530_00_002@rear", offset=5, start=5, end=6,
+                       score=0.3, raw_score=0.3, prob=0.5, view="rear")
+    assert _clip_name(hit) == "VID_20261208_181530_00_002.insv (rear view)"
+    assert "seen in the rear view" in hit.marker()["note"]

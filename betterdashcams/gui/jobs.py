@@ -431,6 +431,10 @@ class JobsPanel(QWidget):
         split.addWidget(self.table)
         split.addWidget(self.log)
         split.setSizes([600, 500])
+        # Two rows are enough when the window is short: the dock must not push
+        # the window taller than a laptop screen (drag it taller when needed).
+        for w in (self.table, self.log):
+            w.setMinimumHeight(48)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
