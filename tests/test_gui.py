@@ -400,14 +400,20 @@ def test_viewer_shows_360_clips_as_a_flat_view(app, tmp_path, monkeypatch):
     page.trip_box.setCurrentIndex(1)
     page._trip_chosen()
     assert wait(app, lambda: page.tl is not None and page.tl.view == "front", timeout=60)
-    assert page.view_box.isVisibleTo(page)
-    assert all(s.media.parent.name == "flat360" and ".front." in s.media.name
-               for s in page.tl.segments)
+    assert page.view_box.isVisibleTo(page) and page.view_status.isVisibleTo(page)
+    pieces = page.tl.chunk_files
+    assert pieces and all(p.parent.name == "flat360" and ".front." in p.name for p in pieces)
+    # Pieces are made as a visible job; the player picks each up when ready.
+    assert wait(app, lambda: not page._not_ready and page._view_job is None, timeout=60)
+    assert all(p.exists() for p in pieces)
+    assert "view ready for the whole trip" in page.view_status.text()
     assert "360 footage, front view" in page.source_label.text()
+    assert page.player.active.media in pieces and not page.player.active.waiting
     page.view_box.setCurrentText("rear")
     page._view_changed()
     assert wait(app, lambda: page.tl.view == "rear", timeout=60)
-    assert all(".rear." in s.media.name for s in page.tl.segments)
+    assert all(".rear." in p.name for p in page.tl.chunk_files)
+    assert wait(app, lambda: not page._not_ready and page._view_job is None, timeout=60)
     win.close()
 
 

@@ -210,7 +210,33 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False,
             c = Clip(p, file_time(p) or _UNKNOWN_TIME, 0, "F", parking, locked, False,
                      brand="Unknown camera", has_seq=False, time_from_file=True)
             found[(p,)] = c
+    _insta360_times(found.values())
     return sort_recording_order(found.values())
+
+
+def _insta360_times(clips: Iterable[Clip]) -> None:
+    """Insta360 clips: the real length (an X5 clip can be 26 minutes, not the
+    1 minute assumed for dashcams), and the real start of each later piece
+    of a split recording. The X5 splits long recordings into ~8 GB files
+    that all keep the recording's start time in their name (_002 and _003
+    both say 18:15:30); a piece starts where the one before it ends."""
+    insta = sorted((c for c in clips if c.brand == "Insta360" and not c.is_photo),
+                   key=lambda c: (c.camera, c.start, c.seq))
+    if not insta:
+        return
+    from .viewer.timeline import mp4_duration
+    prev: Clip | None = None
+    prev_name_start = None
+    for c in insta:
+        if c.duration is None:
+            c.duration = mp4_duration(c.path)
+        if (prev is not None and prev.camera == c.camera and c.start == prev_name_start
+                and c.seq == prev.seq + 1 and prev.duration):
+            prev_name_start = c.start
+            c.start = prev.start + timedelta(seconds=prev.duration)
+        else:
+            prev_name_start = c.start
+        prev = c
 
 
 def filter_clips(
