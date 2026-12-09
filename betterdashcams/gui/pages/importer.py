@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QThreadPool, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QSplitter, QVBoxLayout, QWidget,
@@ -21,7 +21,6 @@ from ...importer import core, volumes
 from ...importer.command import CHECK_TAG, RESULT_TAG
 from ...library import Library, default_library, set_default_library
 from ..jobs import DONE, fmt_secs
-from ..tasks import run_bg
 from ..widgets import DataTable, PathPicker, StatGrid, human_size, open_path
 from .base import Page
 
@@ -45,8 +44,6 @@ class ImportPage(Page):
                    "read back and hash-checked, then combined, transcribed and scanned for "
                    "highlights. The card is never changed.")
 
-    POLL_MS = 3000
-
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
         s = ctx.settings
@@ -54,11 +51,7 @@ class ImportPage(Page):
         self.plans: dict[str, core.Plan] = {}
         self.present: set[str] = set()
         self.importing: set[str] = set()
-        self.polling = False
         self.checks: dict[str, dict] = {}  # card root -> last check result
-        # Own threads: card detection must not wait behind long tasks of other pages.
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(2)
 
         # ---------------------------------------------------------- settings
         self.library = PathPicker("import/library", "Library folder on your computer or a big "
@@ -126,7 +119,7 @@ class ImportPage(Page):
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(QLabel("<b>Cards plugged in</b> (detected by their DCIM/Movie folder)"))
+        tl.addWidget(QLabel("<b>Cards plugged in</b> (any supported camera: same detection as the card bar at the top)"))
         tl.addWidget(self.card_table)
         bot = QWidget()
         bl = QVBoxLayout(bot)
@@ -160,9 +153,7 @@ class ImportPage(Page):
             bar.addWidget(b)
         self.layout_.addLayout(bar)
 
-        self.timer = QTimer(self, interval=self.POLL_MS)
-        self.timer.timeout.connect(self.poll)
-        self._watch_toggled(self.watch.isChecked())
+        ctx.cards_detected.connect(self._detected)
         self._refresh_library()
         self._update_buttons()
 
@@ -192,10 +183,7 @@ class ImportPage(Page):
 
     def _watch_toggled(self, on: bool):
         if on:
-            self.timer.start()
             QTimer.singleShot(0, self.poll)
-        else:
-            self.timer.stop()
 
     def _update_buttons(self):
         card = self.selected_card()
@@ -207,35 +195,28 @@ class ImportPage(Page):
         self.view_lib_btn.setEnabled(bool(lib and lib.dcim.is_dir()))
 
     # ------------------------------------------------------------------ detection
+    @property
+    def polling(self) -> bool:
+        return self.ctx.polling_cards
+
     def poll(self):
-        if self.polling:
+        """Look for cards now. The app looks every few seconds anyway (one
+        detector for every page, ``AppContext.poll_cards``); its answer comes
+        back through ``_detected``."""
+        self.ctx.poll_cards()
+
+    def _detected(self, det: volumes.Detection):
+        if not (self.watch.isChecked() or self.isVisible()):
             return
-        self.polling = True
-        # The card folder is checked on the worker, with the same time limit as
-        # mounted volumes: a pulled card or dead network path can block a stat
-        # for a long time, which froze the window here every poll.
-        extra = [self.ctx.card] if self.ctx.card else []
+        mounted = {str(c.root) for c in det.cards}
+        cards = list(det.cards)
+        # The folder picked at the top is listed too (never auto-imported).
+        if det.current_is_card and not any(volumes.within(det.current, c.root) for c in cards):
+            cards.append(volumes.Volume(Path(det.current), Path(det.current).name or det.current))
         lib = self.lib()
-
-        def find():
-            mounted = volumes.find_cards()
-            roots = {str(c.root) for c in mounted}
-            more = [volumes.Volume(Path(e), Path(e).name or e) for e in extra if e not in roots]
-            cards = mounted + [v for v, ok in zip(more, volumes.check_cards(more)) if ok]
-            # Never offer the library itself as a card.
-            if lib is not None:
-                cards = [c for c in cards if c.root.resolve() != lib.root.resolve()]
-            return cards, roots
-
-        def done(res):
-            self.polling = False
-            self._cards_found(*res)
-
-        def fail(msg):
-            self.polling = False
-            self.ctx.status.emit(f"Card detection failed: {msg.splitlines()[0]}")
-
-        run_bg(find, done, fail, pool=self.pool)
+        if lib is not None:  # never offer the library itself as a card
+            cards = [c for c in cards if not volumes.within(c.root, lib.root)]
+        self._cards_found(cards, mounted)
 
     def _cards_found(self, cards: list[volumes.Volume], mounted: set[str] = frozenset()):
         """``mounted``: cards that are real mounted volumes. Only those import
@@ -250,7 +231,6 @@ class ImportPage(Page):
         if arrived or gone or not cards:
             self._fill_cards()
         for c in arrived:
-            self.ctx.status.emit(f"Dashcam card found: {c.root} ({c.label})")
             if self.auto.isChecked() and self.lib() and str(c.root) in mounted:
                 self._import(c)
         if arrived or gone:

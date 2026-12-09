@@ -76,8 +76,10 @@ pillars.
 view is prepared once per clip, then cached). Export has the same choice, and
 Event Search looks in all four directions.
 
-If the page is empty, check the path at the top points at the card's root
-(the folder that contains `DCIM`), then press **Rescan**.
+The card is found on its own when you plug it in (any supported camera,
+the same detection the Import page uses). If the page is empty, press
+**Detect** at the top, or pick the card's root with **Browse…** (the folder
+that contains `DCIM`, `BlackVue` or `TeslaCam`) and press **Rescan**.
 """, page="Card"),
     Topic("Trips & Combine", """
 # Trips & Combine
@@ -387,8 +389,9 @@ read at once, even one stuck on a failing card.
 **"ffmpeg missing" in the status bar.** Run the installer again
 (`install.bat`, `install.command` or `install.sh`); it installs FFmpeg.
 
-**The card shows no clips.** The path must be the card's root, the folder
-that contains `DCIM`. Press **Rescan** after re-inserting the card.
+**The card shows no clips.** Press **Detect** at the top. If the card still
+isn't found, pick its root with **Browse…** (the folder that contains `DCIM`,
+`BlackVue` or `TeslaCam`) and press **Rescan**.
 
 **No video in the Trip Viewer.** Playback needs Qt Multimedia; re-run the
 installer or `pip install -e '.[gui]'`.

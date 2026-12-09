@@ -169,8 +169,11 @@ Every command has `-h` with all its options.
 
 ![The app window: page list on the left, the card at the top, jobs at the bottom](docs/screenshots/card.png)
 
-* **The card** goes in the box at the top. Every page reads from it. **Rescan**
-  after you re-insert the card.
+* **The card** goes in the box at the top. Every page reads from it. Plug the
+  card in (or connect the camera by USB) and the app finds it on its own, for
+  every supported camera: Viofo and other Novatek cams, BlackVue, Tesla,
+  Nextbase, 70mai, Thinkware, Garmin, Insta360 and GoPro. **Detect** looks
+  again now; **Browse…** picks any folder; **Rescan** re-reads the card.
 * **Pages** are listed on the left (`Ctrl+1` … `Ctrl+9` switch between them).
 * **Jobs** at the bottom: slow work (combining, transcribing, highlights,
   indexing) runs there as a background `bdc …` process, so the window never
@@ -636,7 +639,7 @@ that).
 | Problem | Fix |
 | --- | --- |
 | "ffmpeg missing" in the status bar | Re-run the installer, or install FFmpeg and make sure it is on your PATH. |
-| The card shows no clips | The path must be the card's root, the folder that contains `DCIM`. Press **Rescan** after re-inserting it. |
+| The card shows no clips | Press **Detect** at the top. If it isn't found, pick the card's root with **Browse…** (the folder that contains `DCIM`, `BlackVue` or `TeslaCam`) and press **Rescan**. |
 | No video in the Trip Viewer | Playback needs Qt Multimedia: re-run the installer or `pip install -e '.[gui]'`. |
 | Transcription is slow | Use a smaller model (`base`, `small`), or with an NVIDIA card the GPU option and `--compute-type float16`. |
 | Event Search says it is not installed | **Install event search** on the page, or `bdc search-setup`. |

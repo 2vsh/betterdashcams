@@ -209,14 +209,15 @@ def test_card_detection(tmp_path):
     thinkware = tmp_path / "tw"
     touch(thinkware / "cont_rec" / "REC_2023_01_15_14_30_22_F.MP4")
     assert volumes.is_dashcam_card(thinkware)
-    # Phones and action cameras are not dashcam cards.
-    phone = tmp_path / "phone"
-    touch(phone / "DCIM" / "100APPLE" / "IMG_0001.MOV")
     gopro = tmp_path / "gopro"
     touch(gopro / "DCIM" / "100GOPRO" / "GX010001.MP4")
+    assert volumes.card_brand(gopro) == "GoPro"  # supported, so detected too
+    # Phones are not dashcam cards.
+    phone = tmp_path / "phone"
+    touch(phone / "DCIM" / "100APPLE" / "IMG_0001.MOV")
     stamped = tmp_path / "stamped"
     touch(stamped / "DCIM" / "Camera" / "20230115_143022.mp4")
-    for p in (phone, gopro, stamped):
+    for p in (phone, stamped):
         assert not volumes.is_dashcam_card(p), p
 
 
