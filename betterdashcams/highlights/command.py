@@ -55,6 +55,9 @@ def add_parser(sub) -> None:
     p.add_argument("--no-cut", action="store_true", help="only list moments, don't write videos")
     p.add_argument("--reencode", action="store_true",
                    help="re-encode instead of stream copy (exact cuts, much slower)")
+    p.add_argument("--view", default="front", choices=["front", "rear", "left", "right"],
+                   help="360 clips (Insta360): which flat view the highlight videos show "
+                        "(default: front; 360 clips are always re-encoded)")
     p.set_defaults(func=run)
 
 
@@ -130,7 +133,7 @@ def run(args) -> int:
             pieces = cutter.pieces_for(start, end, timeline, anchor=m.start, camera=cam)
             if not pieces:
                 print(f"  no footage found around {m.start:%H:%M:%S} to cut", file=sys.stderr)
-            elif cutter.cut(pieces, out / name, reencode=args.reencode):
+            elif cutter.cut(pieces, out / name, reencode=args.reencode, view=args.view):
                 rec["video"] = name
             if rec["video"] is None:
                 failed_cuts += 1

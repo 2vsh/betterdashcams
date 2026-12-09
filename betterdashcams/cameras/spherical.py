@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from struct import error as struct_error
 import os
 import subprocess
@@ -100,16 +101,31 @@ def layout_from_probe(data: dict, name: str = "") -> Layout | None:
             if "fisheye" in proj:
                 return Layout("fisheye", w, h, dur)
     tags = {k.lower(): str(v) for k, v in ((data.get("format") or {}).get("tags") or {}).items()}
-    marked = SPHERICAL_TAG in tags.get("comment", "")
+    comment = tags.get("comment", "")
+    marked = SPHERICAL_TAG in comment
     if not (Path(name).suffix.lower() == ".insv" or marked) or not (w and h):
         return None
+    # A combined trip keeps the clips' mount tilt in its tag (the .insv
+    # trailer with the motion record isn't copied).
+    m = re.search(r"\btilt=(-?\d+(?:\.\d+)?)", comment) if marked else None
+    tilt = float(m[1]) if m else 0.0
     if len(vids) >= 2 and abs(w - h) <= 8:
-        return Layout("dual", w, h, dur)
+        return Layout("dual", w, h, dur, tilt)
     if abs(w - 2 * h) <= 16:
-        return Layout("dfisheye", w, h, dur)
+        return Layout("dfisheye", w, h, dur, tilt)
     if abs(w - h) <= 8:
         return Layout("fisheye", w, h, dur)
-    return Layout("dfisheye", w, h, dur)
+    return Layout("dfisheye", w, h, dur, tilt)
+
+
+def spherical_tag(paths: list[str | os.PathLike]) -> str:
+    """The ``comment`` tag for a file joined from these 360 clips: the
+    SPHERICAL_TAG and their usual mount tilt (median), so the joined file is
+    levelled like the clips were."""
+    tilts = sorted(t for t in (read_tilt(p) for p in paths) if t)
+    if not tilts:
+        return SPHERICAL_TAG
+    return f"{SPHERICAL_TAG} tilt={tilts[len(tilts) // 2]:g}"
 
 
 def probe_layout(path: str | os.PathLike) -> Layout | None:
@@ -226,6 +242,10 @@ CHUNK_SECONDS = 30.0
 # old cached pieces are not shown again.
 PROXY_VERSION = "2"
 STALL_SECONDS = 120.0  # ffmpeg reporting no progress this long counts as hung
+PART_SUFFIX = ".part.mp4"  # a piece being written
+# A piece being written changes every few seconds; one untouched this long was
+# left by a crash or a force-quit (they can be gigabytes) and is deleted.
+STALE_PART_SECONDS = 3600.0
 
 
 def proxy_dir() -> Path:
@@ -311,6 +331,30 @@ class ChunkCancelled(Exception):
     pass
 
 
+# One encoder per piece in this process. A viewer job that was just replaced
+# (new trip, view picked again) can still be finishing the piece the new job
+# wants; two ffmpegs on one piece used to share one temp file, and whichever
+# stopped first deleted or renamed the other's output mid-write ("Error
+# writing trailer: No such file or directory").
+_piece_locks: dict[Path, threading.Lock] = {}
+_piece_locks_guard = threading.Lock()
+
+
+def _piece_lock(dest: Path) -> threading.Lock:
+    with _piece_locks_guard:
+        if len(_piece_locks) > 2000:  # drop locks nobody holds
+            for k in [k for k, v in _piece_locks.items() if not v.locked()]:
+                del _piece_locks[k]
+        return _piece_locks.setdefault(dest, threading.Lock())
+
+
+def _ready(dest: Path) -> bool:
+    try:
+        return dest.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def make_chunk(path: str | os.PathLike, view: str, index: int, *, height: int = 720,
                progress: Callable[[float], None] | None = None,
                cancelled: Callable[[], bool] | None = None) -> Path:
@@ -320,27 +364,37 @@ def make_chunk(path: str | os.PathLike, view: str, index: int, *, height: int = 
     ``progress(seconds done within the piece)``; ``cancelled()`` is polled
     twice a second and stops ffmpeg (raises ChunkCancelled). ffmpeg reporting
     nothing for STALL_SECONDS is killed and reported as an error, so a bad
-    file can't hang the viewer. Tries hardware decoding first, then without."""
+    file can't hang the viewer. Tries hardware decoding first, then without.
+
+    If another thread is making the same piece, waits for it and uses its
+    result instead of encoding the piece a second time."""
     from ..ffmpeg import FFmpegError
     chunks = view_chunks(path, view)
     if not chunks:
         return Path(path)
     start, dest = chunks[index]
-    if dest.exists() and dest.stat().st_size > 0:
-        try:
-            os.utime(dest)  # recently used: trim_proxies keeps it
-        except OSError:
-            pass
-        return dest
-    lay = layout(path)
-    length = (chunks[index + 1][0] - start) if index + 1 < len(chunks) else None
-    hw = hwaccel_args()
+    lock = _piece_lock(dest)
+    while not lock.acquire(timeout=0.5):
+        if cancelled and cancelled():
+            raise ChunkCancelled()
     try:
-        _encode(path, lay, view, start, length, dest, height, hw, progress, cancelled)
-    except FFmpegError:
-        if not hw or (cancelled and cancelled()):
-            raise
-        _encode(path, lay, view, start, length, dest, height, [], progress, cancelled)
+        if _ready(dest):
+            try:
+                os.utime(dest)  # recently used: trim_proxies keeps it
+            except OSError:
+                pass
+            return dest
+        lay = layout(path)
+        length = (chunks[index + 1][0] - start) if index + 1 < len(chunks) else None
+        hw = hwaccel_args()
+        try:
+            _encode(path, lay, view, start, length, dest, height, hw, progress, cancelled)
+        except FFmpegError:
+            if not hw or (cancelled and cancelled()):
+                raise
+            _encode(path, lay, view, start, length, dest, height, [], progress, cancelled)
+    finally:
+        lock.release()
     trim_proxies()
     return dest
 
@@ -350,7 +404,11 @@ def _encode(path, lay: Layout, view: str, start: float, length: float | None, de
     from ..ffmpeg import FFmpegError, require
     dest.parent.mkdir(parents=True, exist_ok=True)
     width = int(round(height * 16 / 9 / 2)) * 2
-    tmp = dest.with_name(dest.name + ".part.mp4")
+    # A temp name of its own (another app window or a `bdc` command may be
+    # making the same piece): ffmpeg reopens it by name at the end
+    # (+faststart), so nobody else may delete or rename it meanwhile.
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}-{threading.get_ident()}-"
+                         f"{os.urandom(3).hex()}{PART_SUFFIX}")
     cmd = [require("ffmpeg"), "-hide_banner", "-v", "error", "-nostdin", "-y", *hw]
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
@@ -435,12 +493,18 @@ def trim_proxies(limit_mb: float | None = None) -> None:
         except ValueError:
             limit_mb = DEFAULT_PROXY_LIMIT_MB
     files = []
+    now = time.time()
     for f in proxy_dir().glob("*.mp4"):
-        if f.name.endswith(".part.mp4"):  # being written
-            continue
         try:
             st = f.stat()
         except OSError:
+            continue
+        if f.name.endswith(PART_SUFFIX):  # being written, or left by a crash
+            if now - st.st_mtime > STALE_PART_SECONDS:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
             continue
         files.append((st.st_mtime, st.st_size, f))
     total = sum(size for _, size, _ in files)

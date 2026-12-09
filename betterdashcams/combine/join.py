@@ -14,7 +14,7 @@ from typing import Callable
 
 from ..clips import Clip
 from ..ffmpeg import FFmpegError, probe, require
-from ..cameras.spherical import SPHERICAL_TAG
+from ..cameras.spherical import spherical_tag
 from ..highlights import gps  # pure Python, reads only the moov box and GPS blocks
 from .trips import Trip
 
@@ -179,8 +179,9 @@ def join_trip(
             # Players show this (converted to local time) as the recording date.
             "-metadata", f"creation_time={creation_time_tag(run[0].start, utc_offset)}",
             "-metadata", f"title=Trip {trip.label} ({run[0].camera_name})",
-            # Marks the output as 360 so the viewer/search/export reframe it.
-            *(["-metadata", f"comment={SPHERICAL_TAG}"]
+            # Marks the output as 360 so the viewer/search/export reframe it
+            # (and level it: the clips' tilt sensor data isn't copied).
+            *(["-metadata", f"comment={spherical_tag([c.path for c in run])}"]
               if all(c.path.suffix.lower() == ".insv" for c in run) else []),
             str(tmp_out),
         ]

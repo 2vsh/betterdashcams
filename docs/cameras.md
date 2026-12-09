@@ -60,14 +60,22 @@ front, rear, left or right with FFmpeg's `v360` filter:
   playback waits on a piece that isn't ready yet. FFmpeg decodes with the
   hardware where it can (VideoToolbox on Macs; `BDC_HWACCEL=0` turns it off)
   and gives up after 120 s without progress. Timings are unchanged, so GPS,
-  events and transcripts line up.
+  events and transcripts line up. Only one encoder makes a given piece at a
+  time, each into a temp file of its own (two used to share one, and the
+  first to stop deleted the other's output: "Error writing trailer: No such
+  file or directory"); temp files left by a crash are removed after an hour.
 * **Event Search**: every 360 clip is indexed in all four views (`<stem>@front`,
   `@rear` ...), so "a car passing on my left" can be found. Results say which
   view matched (`Moment.view`) and the vision re-check looks at that view.
 * **Export**: `bdc export ... --view rear` (GUI: "360 view"), 16:9 output at the
-  chosen height. `--copy` keeps the raw 360 picture.
+  chosen height. `--copy` can't reframe, so 360 footage is re-encoded anyway.
+* **Highlights and incident reports**: highlight videos, the report's clip and
+  its stills show the flat front view (`--view` picks another; the Trip
+  Viewer's report button passes the view on screen). Stream copy would have
+  given the first video stream, which on an X5 is the raw back lens.
 * **Combine**: joining `.insv` clips keeps both lens streams and tags the output
-  (`comment=bdc:360`) so the joined trip is still treated as 360.
+  (`comment=bdc:360 tilt=43.2`) so the joined trip is still treated as 360 and
+  levelled like its clips (the trailer with the motion record isn't copied).
 
 Layouts handled: one 2:1 dual-fisheye stream, two square per-lens streams
 (hstacked first), a single fisheye, or equirectangular exports (spherical
@@ -82,7 +90,9 @@ Checked on a real Insta360 X5 card (Dec 2026):
   pick "rear".
 * Long recordings are split into ~8 GB files (`_002`, `_003` ...) that all keep
   the recording's start time in the name; `scan_card` reads each clip's real
-  length from the MP4 and starts each later piece where the one before ends.
+  length from the MP4 and starts each later piece where the one before ends
+  (`chain_split_recordings`; the footage library does the same for clips
+  imported before this, so Stats/Map/reports agree).
 * The trailer's record chain stops after a few records; record 0x000 is a
   directory of 10-byte entries (type, format, length, offset from the trailer
   start; id = type << 8 | format). `insta360_records` reads it.
@@ -91,7 +101,7 @@ Checked on a real Insta360 X5 card (Dec 2026):
   front lens looks along -y. The mean accelerometer reading is gravity, which
   gives how far the camera is tilted (`Layout.tilt`, e.g. 43 degrees on a
   roof mount); `v360` levels it (`pitch` with `rorder=pyr`). Combined trips
-  lose the trailer, so they are not levelled.
+  lose the trailer and keep the clips' median tilt in their `comment` tag.
 * No GPS record (0x700) unless the camera was paired with Insta360's GPS
   Preview Remote or the phone app while recording (the X5 has no GPS itself).
 
@@ -100,8 +110,8 @@ still from the format descriptions.
 
 ## Not done yet / follow-ups
 
-* Incident report stills and Map/Stats thumbnails of 360 clips still show the
-  raw picture.
+* Event Search indexes each 360 view in its own pass over the file (four
+  reads of an 8 GB X5 clip); one pass with four v360 outputs would be faster.
 * Not checked against real files from any brand except Viofo. Names marked
   "community reports" are the least certain; a file list from a real card
   of each brand would confirm them.

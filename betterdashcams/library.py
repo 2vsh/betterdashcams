@@ -135,6 +135,7 @@ class LibClip:
         c = parse_name(self.path)
         c.locked = self.locked
         c.duration = self.duration
+        c.start = self.start  # stored at import (later pieces of a split X5 recording)
         return c
 
 
@@ -296,7 +297,13 @@ class Library:
             args.append(until.isoformat())
         with self.db() as con:
             rows = con.execute(q + " ORDER BY start, seq", args).fetchall()
-        return [self._row(r) for r in rows]
+        out = [self._row(r) for r in rows]
+        # Split Insta360 recordings imported before their real starts were
+        # known all carry the first piece's start.
+        from .clips import chain_split_recordings
+        if chain_split_recordings(out):
+            out.sort(key=lambda c: (c.start, c.seq))
+        return out
 
     def record(self, clip: Clip, rel: str, size: int, digest: str, card: str = "") -> str:
         """Add or update one imported file (keeps index data already stored)."""

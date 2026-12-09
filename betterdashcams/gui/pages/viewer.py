@@ -770,6 +770,8 @@ class ViewerPage(Page):
         args = ["report", str(src) if src else seg.name, "--at", f"{into:.2f}"]
         if self.transcripts.path() and Path(self.transcripts.path()).is_dir():
             args += ["--transcripts", self.transcripts.path()]
+        if self.tl.view:  # 360 footage: the clip and stills show the view on screen
+            args += ["--view", self.tl.view]
         return args
 
     def _incident_report(self) -> None:

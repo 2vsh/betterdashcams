@@ -217,26 +217,47 @@ def scan_card(root: str | os.PathLike, *, photos: bool = False,
 def _insta360_times(clips: Iterable[Clip]) -> None:
     """Insta360 clips: the real length (an X5 clip can be 26 minutes, not the
     1 minute assumed for dashcams), and the real start of each later piece
-    of a split recording. The X5 splits long recordings into ~8 GB files
-    that all keep the recording's start time in their name (_002 and _003
-    both say 18:15:30); a piece starts where the one before it ends."""
-    insta = sorted((c for c in clips if c.brand == "Insta360" and not c.is_photo),
-                   key=lambda c: (c.camera, c.start, c.seq))
+    of a split recording (``chain_split_recordings``)."""
+    insta = [c for c in clips if c.brand == "Insta360" and not c.is_photo]
     if not insta:
         return
     from .viewer.timeline import mp4_duration
-    prev: Clip | None = None
-    prev_name_start = None
     for c in insta:
         if c.duration is None:
             c.duration = mp4_duration(c.path)
-        if (prev is not None and prev.camera == c.camera and c.start == prev_name_start
+    chain_split_recordings(insta)
+
+
+def chain_split_recordings(clips: Iterable) -> int:
+    """The X5 splits long recordings into ~8 GB files that all keep the
+    recording's start time in their name (_002 and _003 both say 18:15:30);
+    a piece starts where the one before it ends. Sets ``start`` of each later
+    piece from the earlier one's ``duration``.
+
+    Works on ``Clip`` and on ``library.LibClip`` (anything with path, start,
+    seq, camera, duration); only Insta360 names are touched, and a start
+    that is already chained stays as it is. Returns how many starts moved."""
+    from .cameras.profiles import parse as parse_profile
+    insta = []
+    for c in clips:
+        name = Path(c.path).name
+        if getattr(c, "is_photo", False) or name[:4].upper() not in ("VID_", "PRO_"):
+            continue  # cheap check first: a library can hold 100,000 dashcam clips
+        info = parse_profile(name)
+        if info is not None and info.brand == "Insta360" and info.start is not None:
+            insta.append((info.start, c))
+    insta.sort(key=lambda x: (x[1].camera, x[0], x[1].seq))
+    prev = prev_name_start = None
+    moved = 0
+    for name_start, c in insta:
+        if (prev is not None and prev.camera == c.camera and name_start == prev_name_start
                 and c.seq == prev.seq + 1 and prev.duration):
-            prev_name_start = c.start
-            c.start = prev.start + timedelta(seconds=prev.duration)
-        else:
-            prev_name_start = c.start
-        prev = c
+            start = prev.start + timedelta(seconds=prev.duration)
+            if start != c.start:
+                c.start = start
+                moved += 1
+        prev, prev_name_start = c, name_start
+    return moved
 
 
 def filter_clips(
