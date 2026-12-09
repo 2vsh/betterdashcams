@@ -47,6 +47,9 @@ def add_parser(sub) -> None:
     p.add_argument("--title", default="", help="title on the first page")
     p.add_argument("--paper", choices=["letter", "a4"], default="letter")
     p.add_argument("--no-clip", action="store_true", help="don't export the video clip")
+    p.add_argument("--view", default="front", choices=["front", "rear", "left", "right"],
+                   help="360 clips (Insta360): which flat view the clip and stills show "
+                        "(default: front)")
     p.add_argument("--offline", action="store_true",
                    help="don't download map tiles (use cached ones or a plain grid)")
     p.add_argument("--zip", action="store_true", help="also pack the report folder into a .zip")
@@ -60,8 +63,11 @@ def _parse_time(s: str) -> datetime:
         raise ReportError(f"can't read time {s!r}; use e.g. 2026-12-04T12:55:30")
 
 
-def extract_still(ffmpeg: str, src: Path, at: float, dest: Path) -> bool:
+def extract_still(ffmpeg: str, src: Path, at: float, dest: Path, view: str | None = None) -> bool:
+    """One frame as a JPEG; 360 clips as their flat ``view`` (default front)."""
+    from ..cameras.spherical import DEFAULT_VIEW, ffmpeg_video_args
     cmd = [ffmpeg, "-v", "error", "-nostdin", "-ss", f"{max(at, 0):.3f}", "-i", str(src),
+           *ffmpeg_video_args(src, view or DEFAULT_VIEW, ""),
            "-frames:v", "1", "-q:v", "2", "-y", str(dest)]
     r = subprocess.run(cmd, capture_output=True)
     return r.returncode == 0 and dest.is_file() and dest.stat().st_size > 0
@@ -123,7 +129,7 @@ def _write(args, m, folder: Path, step, ffmpeg: str) -> Path:
     if not args.no_clip:
         step(3, "exporting the clip (stream copy)")
         clip_file = folder / f"{base}.mp4"
-        if not cutter.cut(inc.pieces, clip_file):
+        if not cutter.cut(inc.pieces, clip_file, view=args.view):
             clip_file.unlink(missing_ok=True)
             raise FFmpegError("ffmpeg could not cut the clip")
         clip_sha = sha256_file(clip_file)
@@ -147,7 +153,7 @@ def _write(args, m, folder: Path, step, ffmpeg: str) -> Path:
         clip, at = loc
         name = f"still_{rel:+05.1f}s.jpg" if rel else "still_+0.0s_incident.jpg"
         dest = folder / "stills" / name
-        if extract_still(ffmpeg, clip.path, at, dest):
+        if extract_still(ffmpeg, clip.path, at, dest, view=args.view):
             with PILImage.open(dest) as im:
                 w, h = im.size
             # a smaller copy for the PDF keeps it light enough to email

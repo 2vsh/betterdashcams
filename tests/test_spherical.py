@@ -43,6 +43,15 @@ def make_insv(path: Path, seconds: float = 3, dual: bool = False, size: int = 16
     return path
 
 
+def add_trailer(path: Path, trailer: bytes) -> Path:
+    """Append an Insta360 trailer the way the X5 does: in a top-level
+    ``inst`` box after ``moov``."""
+    import struct
+    with open(path, "ab") as f:
+        f.write(struct.pack(">I4s", 8 + len(trailer), b"inst") + trailer)
+    return path
+
+
 # ------------------------------------------------------------------ layouts
 def _streams(*sizes, side=None):
     out = []
@@ -189,6 +198,55 @@ def test_make_chunk_can_be_cancelled(tmp_path, monkeypatch):
     assert not spherical._procs
 
 
+@needs_ffmpeg
+def test_same_piece_twice_at_once(tmp_path, monkeypatch):
+    """Jace's X5 (Dec 2026): "could not make the front view ...: Error writing
+    trailer: No such file or directory". A viewer job that was replaced (trip
+    reopened, view picked again) was still encoding the piece the new job
+    started on; both wrote one temp file, and the one that stopped deleted
+    the other's output mid-write. Now the second waits for the first."""
+    import threading
+    import time as _time
+    monkeypatch.setenv("BDC_DECODE_CACHE", str(tmp_path / "cache" / "decode"))
+    monkeypatch.setenv("BDC_HWACCEL", "0")
+    clip = make_insv(tmp_path / "VID_20230115_143022_00_001.insv", seconds=20, size=480, dual=True)
+    encodes = []
+    real_encode = spherical._encode
+    monkeypatch.setattr(spherical, "_encode", lambda *a, **k: encodes.append(1) or real_encode(*a, **k))
+    t0 = _time.monotonic()
+    old_job_stopped = lambda: _time.monotonic() - t0 > 1.0  # noqa: E731
+    errors, results = [], []
+
+    def run(cancelled):
+        try:
+            results.append(spherical.make_chunk(clip, "front", 0, cancelled=cancelled))
+        except spherical.ChunkCancelled:
+            results.append("cancelled")
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    old = threading.Thread(target=run, args=(old_job_stopped,))
+    old.start()
+    _time.sleep(0.3)
+    run(None)  # the new job, same piece
+    old.join(30)
+    assert not errors, errors
+    dest = spherical.view_chunks(clip, "front")[0][1]
+    assert sorted(map(str, results)) == sorted([str(dest), "cancelled"])
+    assert _probe(dest)["format"]["duration"]
+    assert not list(dest.parent.glob("*.part.mp4"))
+    # Both callers at once, neither cancelled: one encode, both get the piece.
+    dest.unlink()
+    encodes.clear()
+    results.clear()
+    both = [threading.Thread(target=run, args=(None,)) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(60)
+    assert not errors and results == [dest, dest] and len(encodes) == 1
+
+
 def test_split_x5_recording_gets_real_starts(tmp_path, monkeypatch):
     """The X5 splits a long recording into ~8 GB files that all keep the
     recording's start time in the name; each later piece starts where the
@@ -286,8 +344,11 @@ def test_export_360_view(tmp_path):
 def test_combine_keeps_both_lenses_and_marks_360(tmp_path):
     from betterdashcams.cli import main
     card = tmp_path / "card" / "DCIM" / "Camera01"
-    make_insv(card / "VID_20230115_143022_00_001.insv", dual=True)
-    make_insv(card / "VID_20230115_143025_00_002.insv", dual=True)
+    # Mounted tilted like Jace's X5: each clip's motion record says ~42.7°.
+    for name in ("VID_20230115_143022_00_001.insv", "VID_20230115_143025_00_002.insv"):
+        clip = make_insv(card / name, dual=True)
+        add_trailer(clip, _x5_trailer({0x300: _imu(n=2000)}))
+        assert spherical.layout(clip).tilt == pytest.approx(42.7, abs=0.3)
     out = tmp_path / "combined"
     assert main(["combine", str(tmp_path / "card"), "-o", str(out)]) == 0
     (mp4,) = out.glob("*.mp4")
@@ -295,3 +356,80 @@ def test_combine_keeps_both_lenses_and_marks_360(tmp_path):
     assert sum(s["codec_type"] == "video" for s in info["streams"]) == 2
     lay = spherical.layout(mp4)
     assert lay is not None and lay.kind == "dual"
+    # The joined trip has no trailer; the tilt rides along in its tag so its
+    # flat views are levelled like the clips'.
+    assert lay.tilt == pytest.approx(42.7, abs=0.3)
+    assert filter_graph(lay, "front") == filter_graph(spherical.layout(clip), "front")
+
+
+# ------------------------------------------------------------------ cuts and stills
+def _mean_rgb(video, at=1.0):
+    frame = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(video), "-frames:v", "1",
+                            "-vf", "scale=64:36", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                           capture_output=True, check=True).stdout
+    img = np.frombuffer(frame, np.uint8).reshape(36, 64, 3).astype(float)
+    return img[..., 0].mean(), img[..., 1].mean()
+
+
+@needs_ffmpeg
+def test_highlight_cut_of_360_is_a_flat_view(tmp_path, monkeypatch):
+    """A highlight / report clip / stream-copy export of an X5 clip used to
+    copy the first video stream: the raw fisheye of the BACK lens."""
+    from betterdashcams.highlights.cut import cut
+    monkeypatch.setenv("BDC_HWACCEL", "0")
+    card = tmp_path / "DCIM" / "Camera01"
+    a = make_insv(card / "VID_20230115_143022_00_001.insv", seconds=3, dual=True)
+    b = make_insv(card / "VID_20230115_143025_00_002.insv", seconds=3, dual=True)
+    ca, cb = (parse_name(p) for p in (a, b))
+    out = tmp_path / "front.mp4"
+    assert cut([(ca, 1.0, 3.0), (cb, 0.0, 2.0)], out)
+    info = _probe(out)
+    vids = [s for s in info["streams"] if s["codec_type"] == "video"]
+    assert len(vids) == 1 and (vids[0]["width"], vids[0]["height"]) == (1920, 1080)
+    assert any(s["codec_type"] == "audio" for s in info["streams"])
+    assert abs(float(info["format"]["duration"]) - 4.0) < 0.3
+    red, green = _mean_rgb(out)
+    assert green > 60  # the front lens (test pattern), not the all-red back lens
+    rear = tmp_path / "rear.mp4"
+    assert cut([(ca, 0.5, 2.5)], rear, view="rear")
+    red, green = _mean_rgb(rear)
+    assert red > 150 and green < 60
+
+
+@needs_ffmpeg
+def test_report_still_of_360_is_a_flat_view(tmp_path):
+    from betterdashcams.report.command import extract_still
+    clip = make_insv(tmp_path / "VID_20230115_143022_00_001.insv", seconds=3, dual=True)
+    for view, red_lens in (("front", False), ("rear", True)):
+        dest = tmp_path / f"{view}.jpg"
+        assert extract_still("ffmpeg", clip, 1.0, dest, view=view)
+        from PIL import Image
+        with Image.open(dest) as im:
+            assert im.size == (1920, 1080)
+            px = np.asarray(im.convert("RGB").resize((32, 18)), dtype=float)
+        r, g = px[..., 0].mean(), px[..., 1].mean()
+        assert (r > 150 and g < 60) == red_lens
+
+
+def test_library_split_recordings_get_real_starts(tmp_path):
+    """Clips imported before PR 53 carry the first piece's start for every
+    piece of a split X5 recording; Stats / Map / reports read them from the
+    library, so the library chains them too."""
+    from betterdashcams.library import Library
+    lib = Library(tmp_path / "lib")
+    cam = lib.root / "DCIM" / "Camera01"
+    cam.mkdir(parents=True)
+    lengths = {"VID_20261208_181530_00_002.insv": 1799.8, "VID_20261208_181530_00_003.insv": 188.0,
+               "VID_20261208_190000_00_004.insv": 60.0}
+    for n, dur in lengths.items():
+        (cam / n).write_bytes(b"x")
+        c = parse_name(cam / n, lib.root / "DCIM")
+        cid = lib.record(c, f"DCIM/Camera01/{n}", 1, "h")
+        lib.store_index(lib.get(cid), (dur, None, []))
+    got = lib.clips()
+    assert [c.start.strftime("%H:%M:%S.%f")[:10] for c in got] == ["18:15:30.0", "18:45:29.8",
+                                                                   "19:00:00.0"]
+    assert got[1].as_clip().start == got[1].start
+    from betterdashcams.combine.trips import group_trips
+    trips = group_trips([c.as_clip() for c in got])
+    assert len(trips) == 2 and trips[0].end.strftime("%H:%M:%S") == "18:48:37"

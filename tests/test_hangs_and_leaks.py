@@ -140,9 +140,12 @@ def test_flat_proxies_are_trimmed_oldest_first(monkeypatch, tmp_path):
         f = tmp_path / f"c{i}.front.k.mp4"
         f.write_bytes(b"\0" * 400_000)
         os.utime(f, (now - 1000 + i, now - 1000 + i))
-    part = tmp_path / "c9.front.k.mp4.part.mp4"
+    part = tmp_path / "c9.front.k.mp4.123-4-abcdef.part.mp4"  # being written now
     part.write_bytes(b"\0" * 400_000)
-    os.utime(part, (now - 5000, now - 5000))
+    os.utime(part, (now - 60, now - 60))
+    dead = tmp_path / "c8.front.k.mp4.part.mp4"  # left by a crash / force-quit
+    dead.write_bytes(b"\0" * 400_000)
+    os.utime(dead, (now - 2 * 3600, now - 2 * 3600))
     spherical.trim_proxies(limit_mb=1)  # room for two
     left = sorted(p.name for p in tmp_path.iterdir())
     assert left == ["c3.front.k.mp4", "c4.front.k.mp4", part.name]

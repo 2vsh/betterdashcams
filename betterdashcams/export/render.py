@@ -229,9 +229,9 @@ def render_segment(seg: Segment, dest: Path, *, overlay: OverlayOptions, enc: En
     if enc.copy and still_at is None:
         if overlay.any:
             raise FFmpegError("stream copy can't burn in an overlay; use --overlay none")
-        if not cutter.cut(seg.pieces, dest, ffmpeg=ffmpeg):
+        if not cutter.cut(seg.pieces, dest, ffmpeg=ffmpeg, view=enc.view):
             raise FFmpegError(f"ffmpeg could not cut {dest.name}")
-        first = _probe(seg.pieces[0][0].path).streams
+        first = _probe(dest).streams  # 360 footage comes out as a flat view
         return first.width or 0, first.height or 0
     with tempfile.TemporaryDirectory(prefix="bdc-export-") as tmp:
         first = _probe(seg.pieces[0][0].path).streams
