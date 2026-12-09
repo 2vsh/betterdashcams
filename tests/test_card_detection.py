@@ -74,6 +74,18 @@ CARDS = {
         "DCIM/Camera01/IMG_20251201_101800_00_002.insp",
         "MISC/thumbnail.dat",
     ],
+    "Insta360 (X5, as on a real card)": [  # file and folder names from Jace's X5, Dec 2026
+        "DCIM/.editinfo_list.list",
+        "DCIM/fileinfo_list.list",
+        "DCIM/Camera01/LRV_20261116_144356_01_001.lrv",
+        "DCIM/Camera01/LRV_20261208_181530_01_002.lrv",
+        "DCIM/Camera01/VID_20261116_144356_00_001.insv",
+        "DCIM/Camera01/VID_20261208_181530_00_002.insv",
+        "DCIM/Camera01/VID_20261208_181530_00_003.insv",
+        "MISC/RECRST_IDX0.SUCC",
+        "MISC/Camera01/VID_20261208_181530_00_002.insv.pb",
+        "MISC/Camera01/LRV_20261021_120451_01_003_1_1.yuv",
+    ],
     "Insta360 (flat models)": [  # GO / Ace write .mp4 with the same names
         "DCIM/Camera01/VID_20251201_101500_00_001.mp4",
         "DCIM/Camera01/PRO_VID_20251201_101600_00_002.mp4",
