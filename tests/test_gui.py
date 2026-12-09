@@ -151,7 +151,7 @@ def test_empty_or_missing_card_does_not_hang(app, tmp_path):
     assert "not found" in win.statusBar().currentMessage()
     win.ctx.set_card("")
     assert not win.ctx.scanning
-    assert "No card selected" in win.statusBar().currentMessage()
+    assert "No card found" in win.statusBar().currentMessage()
     win.close()
 
 
@@ -433,3 +433,96 @@ def test_brake_red_stays_readable(app):
     dark = QPalette()
     dark.setColor(QPalette.Window, QColor("#2d2d2d"))
     assert lane_color("brake", dark) != lane_color("locked", dark)
+
+
+def _plug(monkeypatch, *roots):
+    from betterdashcams.importer import volumes
+    vols = [volumes.Volume(r, r.name) for r in roots]
+    monkeypatch.setattr(volumes, "mounted_volumes", lambda: list(vols))
+    return vols
+
+
+@pytest.mark.parametrize("files,brand", [
+    (["DCIM/Camera01/VID_20251201_101500_00_001.insv",
+      "DCIM/Camera01/LRV_20251201_101500_11_001.lrv"], "Insta360"),
+    (["DCIM/Movie/2026_1204_125413_034200F.MP4"], "Viofo / Novatek"),
+    (["BlackVue/Record/20230115_143022_NF.mp4"], "BlackVue"),
+    (["TeslaCam/RecentClips/2023-01-15_14-30-22-front.mp4"], "Tesla"),
+    (["DCIM/100GOPRO/GX010001.MP4"], "GoPro"),
+])
+def test_card_bar_picks_up_a_plugged_in_card(app, tmp_path, monkeypatch, files, brand):
+    """Every page reads the card at the top: it must find the card on its own,
+    the way the Import page does (Jace's Insta360 X5 was only found there)."""
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages import CardPage
+    from betterdashcams.gui.pages.importer import ImportPage
+    QSettings().remove("card")
+    QSettings().remove("card/present")
+    card = tmp_path / "X5"
+    for f in files:
+        (card / f).parent.mkdir(parents=True, exist_ok=True)
+        (card / f).write_bytes(b"\0")
+    _plug(monkeypatch, card)
+    win = MainWindow()
+    try:
+        assert wait(app, lambda: win.ctx.card == str(card) and win.ctx.scan is not None)
+        assert win.card.path() == str(card)
+        assert win.ctx.detected.cards[0].brand == brand
+        assert len(win.ctx.scan.videos) >= 1
+        card_page = next(p for p in win.pages if isinstance(p, CardPage))
+        assert card_page.clips.rowCount() >= 1
+        # The Import page shows the same card from the same detection.
+        imp = next(p for p in win.pages if isinstance(p, ImportPage))
+        imp.watch.setChecked(True)
+        win.ctx.poll_cards()
+        assert wait(app, lambda: [c.root for c in imp.cards] == [card])
+    finally:
+        win.close()
+
+
+def test_card_bar_switches_when_saved_card_is_gone_or_new_card_arrives(app, tmp_path, monkeypatch):
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.importer import volumes
+    viofo = make_card(tmp_path / "viofo")
+    insta = tmp_path / "insta"
+    (insta / "DCIM" / "Camera01").mkdir(parents=True)
+    (insta / "DCIM" / "Camera01" / "VID_20251201_101500_00_001.insv").write_bytes(b"\0")
+    lib = make_card(tmp_path / "library")
+
+    # Saved card was on a drive letter that is gone; another card is plugged in.
+    QSettings().setValue("card", str(tmp_path / "E-drive-gone"))
+    QSettings().setValue("card/present", ["insta"])  # was already plugged in last time
+    vols = _plug(monkeypatch, insta)
+    win = MainWindow()
+    try:
+        assert wait(app, lambda: win.ctx.card == str(insta))
+
+        # Browsing the library with the card left in: kept.
+        win.ctx.set_card(str(lib))
+        win.ctx.poll_cards()
+        assert wait(app, lambda: not win.ctx.polling_cards)
+        win.ctx.poll_cards()
+        assert wait(app, lambda: not win.ctx.polling_cards)
+        assert win.ctx.card == str(lib)
+
+        # A card plugged in now: shown.
+        vols.append(volumes.Volume(viofo, "viofo"))
+        win.ctx.poll_cards()
+        assert wait(app, lambda: win.ctx.card == str(viofo))
+
+        # Detect button with the current card still in: stays.
+        win.detect_btn.click()
+        assert wait(app, lambda: not win.ctx.polling_cards)
+        assert win.ctx.card == str(viofo)
+
+        # Typed a folder that isn't there, nothing changed: left alone until Detect.
+        win.ctx.set_card(str(tmp_path / "typo"))
+        win.ctx.poll_cards()
+        assert wait(app, lambda: not win.ctx.polling_cards)
+        assert win.ctx.card == str(tmp_path / "typo")
+        win.detect_btn.click()
+        assert wait(app, lambda: win.ctx.card in (str(insta), str(viofo)))
+    finally:
+        win.close()
+        QSettings().remove("card")
+        QSettings().remove("card/present")

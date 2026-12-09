@@ -313,7 +313,7 @@ PROFILES: list[Profile] = [
     Profile("Thinkware", _thinkware),
     Profile("Garmin", _garmin),
     Profile("Insta360", _insta360),
-    Profile("GoPro", _gopro, detect=False),
+    Profile("GoPro", _gopro),
     Profile("Generic", _generic, detect=False),
 ]
 

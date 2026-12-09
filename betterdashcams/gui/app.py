@@ -39,6 +39,12 @@ class MainWindow(QMainWindow):
             lambda p: self.card.path() != p and self.card.edit.setText(p))
         rescan = QPushButton("Rescan")
         rescan.clicked.connect(self.ctx.rescan)
+        detect = QPushButton("Detect")
+        detect.setToolTip("Look for a plugged-in dashcam card (Viofo, BlackVue, Tesla, Nextbase, "
+                          "70mai, Thinkware, Garmin, Insta360, GoPro ...) and show it. "
+                          "This also happens on its own when a card is plugged in.")
+        detect.clicked.connect(lambda: self.ctx.poll_cards(force=True))
+        self.detect_btn = detect
         holder = QWidget()
         outer = QVBoxLayout(holder)
         outer.setContentsMargins(6, 2, 6, 2)
@@ -46,6 +52,7 @@ class MainWindow(QMainWindow):
         hl = QHBoxLayout()
         hl.addWidget(QLabel("<b>Card</b>"))
         hl.addWidget(self.card, 1)
+        hl.addWidget(detect)
         hl.addWidget(rescan)
         outer.addLayout(hl)
         # Scan progress, shown only while a scan runs (every page can see it).
@@ -143,6 +150,9 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(int(self.ctx.settings.value("ui/page", 0)) % len(self.pages))
         if self.ctx.card:
             QTimer.singleShot(0, self.ctx.rescan)
+        # Every page reads the card picked here, so detection lives here (and
+        # the Import page shows the same result).
+        self.ctx.start_card_watch()
 
     def _scan_progress(self, done: int, total: int, message: str) -> None:
         if total:
@@ -312,6 +322,7 @@ class MainWindow(QMainWindow):
                 self.ctx.jobs.cancel(job)  # kills the job's ffmpeg too
         for task in self.ctx.jobs.tasks():
             task.handle.cancel()  # in-app reads stop and keep what they read; no need to ask
+        self.ctx.stop_card_watch()
         self.save_layout()
         for page in self.pages:
             if hasattr(page, "install_on_quit"):

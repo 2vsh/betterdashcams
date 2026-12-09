@@ -32,8 +32,13 @@ when it closed the clip) minus the MP4 duration. If no file on a card has a
 known name, every video is used that way (`scan_card(fallback=True)`).
 
 Card detection (`importer/volumes.py`) only looks in the folders listed in
-`profiles.CARD_FOLDERS` and only counts brands with `detect=True`; GoPro and
-date-only names are left out so phones and action cams aren't auto-imported.
+`profiles.CARD_FOLDERS` and counts every brand with `detect=True` (all of
+them, GoPro and Insta360 included). Files with only a date in the name count
+only inside folders just dashcams use (`volumes.DASHCAM_DIRS`: Movie, Normal,
+Event, cont_rec ...), so a phone's DCIM/Camera is not taken for a card.
+`volumes.detect()` is the one detector: the card bar at the top of the app
+(which every page reads) and the Import page both use it, and
+`volumes.choose_card()` decides when the app switches to a card on its own.
 
 ## ExifTool
 

@@ -8,10 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtCore import QObject, QSettings, QThreadPool, QTimer, Signal
 
 from ..clips import Clip, scan_card
+from ..importer import volumes
 from .jobs import JobManager
+from .tasks import run_bg
 
 
 @dataclass
@@ -87,6 +89,11 @@ class AppContext(QObject):
     # One line about an available/installed update (Updates page); the main
     # window shows it as a status-bar button that opens that page.
     update_notice = Signal(str)
+    # Result of each look for plugged-in cards (volumes.Detection). The card
+    # bar and the Import page both listen: one detector for the whole app.
+    cards_detected = Signal(object)
+
+    CARD_POLL_MS = 3000
 
     def __init__(self, jobs: JobManager | None = None, parent=None):
         super().__init__(parent)
@@ -95,6 +102,15 @@ class AppContext(QObject):
         self.scan: CardScan | None = None
         self.scanning = False
         self.timeline_markers: list[dict] = []
+        # Card detection (see poll_cards).
+        self.detected: volumes.Detection | None = None
+        self.polling_cards = False
+        self._force_pick = False
+        self._present: set[str] | None = None  # card ids seen at the last look
+        self._card_pool = QThreadPool(self)  # never queued behind long reads
+        self._card_pool.setMaxThreadCount(2)
+        self._card_timer = QTimer(self, interval=self.CARD_POLL_MS)
+        self._card_timer.timeout.connect(self.poll_cards)
 
     def add_timeline_markers(self, markers: list[dict]) -> None:
         markers = list(markers)
@@ -129,10 +145,69 @@ class AppContext(QObject):
         self.card_changed.emit(path)
         self.rescan()
 
+    # ------------------------------------------------------------ card detection
+    def start_card_watch(self) -> None:
+        """Look for cards now and every few seconds from then on."""
+        self._card_timer.start()
+        QTimer.singleShot(0, self.poll_cards)
+
+    def stop_card_watch(self) -> None:
+        self._card_timer.stop()
+
+    def poll_cards(self, force: bool = False) -> None:
+        """Look for plugged-in dashcam cards (any supported camera) off the UI
+        thread, then switch the app to one when ``volumes.choose_card`` says
+        so. ``force``: the user asked (Detect button)."""
+        self._force_pick = self._force_pick or force
+        if self.polling_cards:
+            return
+        self.polling_cards = True
+        current = self.card
+
+        def done(det: volumes.Detection):
+            self.polling_cards = False
+            self._cards_found(det)
+
+        def fail(msg: str):
+            self.polling_cards = False
+            self._force_pick = False
+            self.status.emit(f"Card detection failed: {msg.splitlines()[0]}")
+
+        run_bg(lambda: volumes.detect(current), done, fail, pool=self._card_pool)
+
+    def _cards_found(self, det: volumes.Detection) -> None:
+        force, self._force_pick = self._force_pick, False
+        ids = {c.card_id for c in det.cards}
+        first = self._present is None
+        if first:  # cards plugged in last session don't count as just plugged in
+            seen = self.settings.value("card/present", []) or []
+            self._present = set([seen] if isinstance(seen, str) else seen)
+        arrived = [c for c in det.cards if c.card_id not in self._present]
+        changed = first or bool(arrived) or bool(self._present - ids)
+        if ids != self._present:
+            self.settings.setValue("card/present", sorted(ids))
+        self._present = ids
+        self.detected = det
+        for c in arrived:
+            self.status.emit(f"Dashcam card found: {c.root} ({c.brand or c.label or 'empty'})")
+        pick = None
+        # Only act when something changed (or the user asked), so a folder the
+        # user just typed isn't replaced behind their back.
+        if (changed or force) and det.current == self.card:
+            pick = volumes.choose_card(det, arrived, force=force)
+        if pick is not None:
+            self.status.emit(f"Showing card {pick.root} ({pick.brand or pick.label or 'card'})")
+            self.set_card(str(pick.root))
+        elif force:
+            self.status.emit("No dashcam card found. Plug it in, or pick its folder (Browse…)."
+                             if not det.cards else f"Already showing the card {self.card}.")
+        self.cards_detected.emit(det)
+
     def rescan(self) -> None:
         card = self.card
         if not card:
-            self._fail("No card selected. Pick the card folder at the top (Browse…).")
+            self._fail("No card found. Plug in the card (it is picked up on its own), "
+                       "or pick its folder at the top (Browse…).")
             return
         # Even "is it there?" runs on the worker: on a stuck card or a dead
         # network share a stat can block for minutes and would freeze the window.
