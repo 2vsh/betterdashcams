@@ -165,6 +165,13 @@ class CachedGpsReader:
         except OSError:
             return None
 
+    def cached(self, clip: Clip, brake_g: float = 0.35) -> bool:
+        """True if ``get`` would answer from the cache (no clip read)."""
+        key = self.key(clip)
+        with self._lock:
+            hit = self.clips.get(key) if key else None
+        return hit is not None and hit.get("brake_g") == brake_g
+
     def get(self, clip: Clip, brake_g: float = 0.35) -> dict:
         from ..viewer.timeline import mp4_duration
         key = self.key(clip)
@@ -233,6 +240,14 @@ class LibraryGpsSource:
                     self._clips = {}
             return self._clips
 
+    def cached(self, clip: Clip, brake_g: float = 0.35) -> bool:
+        """True if ``get`` would answer without reading the clip."""
+        from ..library import clip_id
+        lc = self._known().get(clip_id(clip.path.name))
+        if lc is not None and lc.gps_points is not None:
+            return True
+        return _is_cached(self.fallback, clip, brake_g)
+
     def get(self, clip: Clip, brake_g: float = 0.35) -> dict:
         from ..library import clip_id
         lc = self._known().get(clip_id(clip.path.name))
@@ -270,6 +285,17 @@ class LibraryGpsSource:
 ProgressFn = Callable[[int, int, str], None]
 
 
+def _is_cached(source, clip: Clip, brake_g: float = 0.35) -> bool:
+    """Whether ``source`` has this clip's GPS without reading it (False if it can't tell)."""
+    fn = getattr(source, "cached", None)
+    if fn is None:
+        return False
+    try:
+        return bool(fn(clip, brake_g))
+    except Exception:
+        return False
+
+
 def build_routes(
     clips: Iterable[Clip],
     *,
@@ -283,6 +309,7 @@ def build_routes(
     first: Callable[[Trip], bool] | None = None,
     on_route: Callable[[TripRoute], None] | None = None,
     workers: int | None = None,
+    eta=None,
 ) -> list[TripRoute]:
     """One TripRoute per trip and camera (front camera preferred, so each trip
     is drawn once). ``highlights`` are ``highlights.json`` files or folders
@@ -298,7 +325,10 @@ def build_routes(
     ``on_route(route)``: each trip as soon as its GPS is read (before highlight
     pins are added), so a caller can draw partial results.
     ``workers``: clips read at once (default ``read_workers()``); results are
-    used in the same order as a one-at-a-time read, so routes are identical."""
+    used in the same order as a one-at-a-time read, so routes are identical.
+    ``eta``: a ``betterdashcams.eta.Eta``; told which clips are already in the
+    library/cache (``"cached"``) and which must be read (``"read"``), and fed
+    each clip as it's done, so the time left is priced per kind."""
     source = source or CachedGpsReader()
     report = progress or (lambda *_: None)
     videos = filter_clips([c for c in clips if not c.is_photo], kinds=tuple(kinds))
@@ -306,9 +336,17 @@ def build_routes(
     total = len(videos)
     routes: list[TripRoute] = []
     by_stem: dict[str, tuple[TripRoute, int]] = {}
+    kinds: dict[int, str] | None = None
+    if eta is not None:
+        # get() is called with its default brake_g below, so ask the same.
+        kinds = {id(c): ("cached" if _is_cached(source, c) else "read")
+                 for t in trips for c in _route_clips(t)}
+        vals = list(kinds.values())
+        eta.plan(read=vals.count("read"), cached=vals.count("cached"))
     reader = _Prefetch(source, read_workers() if workers is None else workers)
     try:
-        _read_routes(trips, total, routes, by_stem, reader, brake_g, report, first, on_route)
+        _read_routes(trips, total, routes, by_stem, reader, brake_g, report, first, on_route,
+                     eta=eta, kinds=kinds)
     finally:
         reader.close()
         source.save()
@@ -392,7 +430,7 @@ def _upcoming(pending, first, current, limit: int) -> Iterator[Clip]:
 
 
 def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=None,
-                 on_route=None) -> None:
+                 on_route=None, eta=None, kinds=None) -> None:
     done = 0
     since_save = 0
     pending = list(trips)
@@ -411,6 +449,8 @@ def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=N
             if prefetch:
                 source.ahead(_upcoming(pending, first, tclips[k:], 4 * source.n))
             entry = source.get(c)  # its per-clip "brake" is unused: see below
+            if eta is not None:
+                eta.done(kinds.get(id(c), "read") if kinds else "read")
             since_save += 1
             if since_save >= SAVE_EVERY:
                 since_save = 0

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import runtime
+from ..eta import Eta
 from .tasks import TaskCancelled, TaskHandle, _live, _Task
 from .widgets import install_copy
 
@@ -105,6 +106,10 @@ class Job:
     abandon: object = None  # in-app tasks: end it now (Cancel), ignore what the worker returns
     on_progress: object = None  # in-app tasks: callable(done, total, msg) on the UI thread
     on_partial: object = None  # in-app tasks: callable(value) on the UI thread
+    # Time left: ``estimator`` if the work prices its own items (the Map's GPS
+    # read: cached vs to-read clips), else a recent-rate estimate of done/total.
+    estimator: Eta | None = None
+    counter: Eta = field(default_factory=Eta, repr=False)
 
     @property
     def in_app(self) -> bool:
@@ -129,7 +134,11 @@ class Job:
     def eta(self) -> float | None:
         if self.state != RUNNING or not self.total or not self.done:
             return None
-        return self.elapsed / self.done * (self.total - self.done)
+        return (self.estimator or self.counter).seconds_left()
+
+    def set_progress(self, done: int, total: int) -> None:
+        self.done, self.total = done, total
+        self.counter.observe(done, total)
 
 
 def _append_log(job: Job, line: str) -> None:
@@ -259,7 +268,7 @@ class JobManager(QObject):
     def _on_task_progress(self, job: Job, done: int, total: int, msg: str) -> None:
         if job.state != RUNNING:
             return
-        job.done, job.total = done, total
+        job.set_progress(done, total)
         if msg and msg != job.last_line:
             job.last_line = msg
             _append_log(job, msg)
@@ -381,7 +390,7 @@ class JobManager(QObject):
         job.last_line = line.strip()
         m = PROGRESS_RE.match(line)
         if m:
-            job.done, job.total = int(m[1]), int(m[2])
+            job.set_progress(int(m[1]), int(m[2]))
         self.output.emit(job, line)
         self.changed.emit(job)
 
