@@ -543,7 +543,9 @@ def test_speed_brake_said_on_the_synthetic_card(tmp_path):
 
     said = query.search(idx, FakeEmbedder(), "road", top=5, transcripts=tx, boost_said=False,
                         filters=query.Filters(said="pull over"))
-    assert said and all(m.said == "pull over here" and m.speed_kmh is not None for m in said)
+    # Clip 100 gets its first GPS fix 3 s in, so only later frames have a speed.
+    assert said and all(m.said == "pull over here" and m.gps for m in said)
+    assert all(m.speed_kmh is not None for m in said if m.offset >= 5)
 
     no_gps = query.search(idx, FakeEmbedder(), "road", top=50, transcripts=tx,
                           filters=query.Filters(stems={card.path(card.clip(104)).stem}))
