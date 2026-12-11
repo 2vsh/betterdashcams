@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import time
 from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, Qt, QTimer
@@ -16,9 +15,10 @@ from PySide6.QtWidgets import (
 )
 
 from ...combine.trips import DEFAULT_GAP_SECONDS
+from ...eta import Eta
 from ...mapview.filters import MapFilter
 from ...mapview.places import Place, frequent_stops, nearest_place
-from ...mapview.routes import MapEvent, ReadEstimate, TripRoute, build_routes
+from ...mapview.routes import MapEvent, TripRoute, build_routes
 from ...viewer.markers import LANE_LABELS, fmt_clock
 from ..context import CardScan
 from ..jobs import fmt_secs
@@ -47,18 +47,22 @@ def empty_map_text(routes, no_gps: int) -> str:
     return text
 
 
+def map_eta_text(eta: Eta) -> str:
+    """' · 359 to read · about 3:10 left' for the Reading GPS card: clips
+    already in the library/cache take no time, so only the ones still to be
+    read off the card are priced (see betterdashcams.eta)."""
+    left = eta.left
+    text = ""
+    to_read = int(left.get("read", 0))
+    if to_read and left.get("cached", 0):
+        text += f" · {to_read:,} to read"
+    secs = eta.seconds_left()
+    if secs is not None:
+        text += f" · about {fmt_secs(max(1.0, secs))} left"
+    elif to_read or left.get("cached", 0):
+        text += " · estimating time left…"
+    return text
 
-def eta_text(est) -> str:
-    """'about 1:20 left' from a ReadEstimate, or what it's waiting on."""
-    left = est.seconds_left()
-    if left is None:
-        return "working out the time left…"
-    if left < 5:
-        return "a few seconds left"
-    # Round so it doesn't flicker every update: 10 s steps past 2 minutes.
-    step = 10 if left > 120 else 5
-    left = step * round(left / step)
-    return f"about {fmt_secs(left)} left"
 
 class MapPage(Page):
     title = "Map"
@@ -83,7 +87,7 @@ class MapPage(Page):
         self._stats = ""
         self._partial: list[TripRoute] = []  # trips read so far by the running read
         self._want = MapFilter()  # what's on screen; the GPS read does these trips first
-        self._t0 = 0.0
+        self._eta = Eta()
         self._gps_count = ""  # "120 / 450" while reading GPS
         self._ev_ids: set[int] = set()
 
@@ -397,8 +401,7 @@ class MapPage(Page):
         self._building = True
         self._partial = []
         self.rebuild_btn.setEnabled(False)
-        self._t0 = time.monotonic()
-        est = self._estimate = ReadEstimate()
+        eta = self._eta = Eta()  # priced per kind: library/cache hits vs clips to read
         self._set_busy("Reading GPS", "Looking for clips…")
         def work(task):
             from ...library import clip_id
@@ -417,16 +420,14 @@ class MapPage(Page):
             for c in card_clips:
                 clips.setdefault(clip_id(c.path.name), c)
             src = LibraryGpsSource(lib) if lib is not None else CachedGpsReader()
-            task.eta = est.seconds_left  # the Jobs dock's ETA too
             # Trips matching the filters on screen go first; asked again per trip,
             # so changing the dates or Parking mid-read retargets it without a restart.
             routes = build_routes(
                 clips.values(), gap=gap, highlights=hl, extra_markers=extra, source=src,
-                progress=task.progress,
+                progress=task.progress, eta=eta,
                 first=lambda t: self._want.wants(t.start.date(), t.kind),
                 # A copy: the worker still adds highlight pins to the original.
-                on_route=lambda r: task.partial(dataclasses.replace(r, events=list(r.events))),
-                estimate=est)
+                on_route=lambda r: task.partial(dataclasses.replace(r, events=list(r.events))))
             return routes, src, in_lib, len(clips) - in_lib
 
         def done(result):
@@ -487,8 +488,9 @@ class MapPage(Page):
 
         # A global job: keeps going on other pages, shows in the Jobs dock with
         # Cancel. One at a time: a new read replaces a running one.
-        self.ctx.jobs.run_task("Reading GPS for the Map", work, done, fail, key="map-gps",
-                               on_progress=progress, on_cancel=cancelled, on_partial=partial)
+        job = self.ctx.jobs.run_task("Reading GPS for the Map", work, done, fail, key="map-gps",
+                                     on_progress=progress, on_cancel=cancelled, on_partial=partial)
+        job.estimator = eta  # the Jobs dock and status bar show the same time left
 
     def _show_partial(self) -> None:
         """Draw the trips read so far; filters apply to them as usual."""
@@ -517,9 +519,8 @@ class MapPage(Page):
             self._set_busy("Reading GPS", msg)
             return
         detail = f"{done:,} / {total:,} clips"
-        est = getattr(self, "_estimate", None)
-        if est is not None and 0 < done < total:
-            detail += f" · {eta_text(est)}"
+        if 0 < done < total:
+            detail += map_eta_text(self._eta)
         self._set_busy("Reading GPS", detail, done / total)
 
     def _set_busy(self, title: str | None, detail: str = "",

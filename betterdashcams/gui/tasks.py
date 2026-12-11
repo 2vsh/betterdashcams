@@ -57,9 +57,6 @@ class TaskHandle:
         self._publish = publish
         self._cancel = threading.Event()
         self._last = 0.0
-        # Optional: a callable giving seconds left, for tasks that know better
-        # than "time so far / done" (the Map's GPS read: cached clips are free).
-        self.eta: Callable[[], float | None] | None = None
 
     @property
     def cancelled(self) -> bool:

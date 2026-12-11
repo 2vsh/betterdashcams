@@ -105,6 +105,12 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
         f"{todo[0].stem} (the first one takes longest)")
     t_start = time.monotonic()
     video_secs = 0.0
+    # Time left priced per MB over the recent clips (clips run from seconds to
+    # 26 min, and the first one carries the model warm-up).
+    from ..eta import Eta, file_units
+    sizes = [file_units(it.path) for it in todo]
+    eta = Eta(min_seconds=0)
+    eta.plan(clip=sum(sizes))
     # Decode the next few videos while the model embeds the current one. Each
     # ffmpeg already uses several cores, but a few at once keep the disk, the
     # GPU decoder and the model busy between clips. At most ``workers`` decoded
@@ -135,6 +141,7 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
                     "duration": round(duration, 3), "braking": braking,
                 }, times=f.times, emb=emb, speed=speed, thumbs=thumbs)
             except Exception as e:  # one bad clip must not stop a whole card
+                eta.done("clip", sizes[i - 1])
                 counts["failed"] += 1
                 log(f"[{i}/{len(todo)}] {it.stem}: FAILED {e}")
                 continue
@@ -142,8 +149,11 @@ def build(items: list[Item], index_dir: str | Path, embedder, *, step: float = 1
             counts["frames"] += len(f.times)
             video_secs += duration
             elapsed = time.monotonic() - t_start
-            eta = elapsed / i * (len(todo) - i)
+            eta.done("clip", sizes[i - 1])
+            left = eta.seconds_left()
+            if left is None:
+                left = elapsed / i * (len(todo) - i)
             log(f"[{i}/{len(todo)}] {it.stem}  {len(f.times)} frames ({f.mode}) "
                 f"decode {dec_s:.1f}s embed {emb_s:.1f}s  "
-                f"{video_secs / max(elapsed, 1e-6):.0f}x realtime  eta {eta / 60:.0f} min")
+                f"{video_secs / max(elapsed, 1e-6):.0f}x realtime  eta {left / 60:.0f} min")
     return counts

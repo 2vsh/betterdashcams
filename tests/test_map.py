@@ -335,7 +335,8 @@ def test_run_task_jobs_dock(app):
                         quiet_for=0.05, on_partial=parts.append,
                         on_cancel=lambda: events.append("cancel-1"))
     assert wait(app, lambda: first in jm.jobs and first.total == 1000 and parts)
-    assert first.eta is not None or first.done == 0
+    # Time left once a couple of seconds of progress are in (recent rate, see eta.py).
+    assert wait(app, lambda: first.eta is not None, timeout=6)
     second = jm.run_task("Slow read again", slow, None, key="k", quiet_for=0.05,
                          on_cancel=lambda: events.append("cancel-2"))
     assert wait(app, lambda: first.state == CANCELLED)
@@ -431,50 +432,37 @@ def test_choosing_a_card_never_touches_it_on_the_ui_thread(app, tmp_path, monkey
     assert calls and not any(calls)
 
 
-@pytest.mark.parametrize("slow_first", [False, True])
-def test_time_left_counts_cached_clips_as_free(tmp_path, slow_first):
-    """The Map's "about X left": cached clips cost nothing, so the time left
-    is the slow (file) reads still to come times their pace. The old
-    "time so far / done" said far too little after a run of cached clips,
-    and far too much once only cached clips were left."""
-    from betterdashcams.clips import parse_name
-    from betterdashcams.mapview.routes import ReadEstimate
-    m = tmp_path / "card" / "DCIM" / "Movie"
-    m.mkdir(parents=True)
-    t0 = dt.datetime(2026, 12, 4, 8, 0)
-    clips, slow = [], set()
-    for i in range(40):
-        p = m / f"{t0 + dt.timedelta(minutes=i):%Y_%m%d_%H%M%S}_{i:06d}F.MP4"
-        p.write_bytes(b"\0")
-        clips.append(parse_name(p))
-        if (i < 20) == slow_first:
-            slow.add(p.name)
-    PER = 0.04
+def test_build_routes_prices_cached_and_read_clips(tmp_path, cache):
+    """The time left on the Map is priced per kind: clips already in the cache
+    vs clips that must be read (see betterdashcams.eta)."""
+    from betterdashcams.eta import Eta
+    card = make_card(tmp_path / "card")
+    clips = scan_card(card)
+    first = Eta()
+    build_routes(clips, eta=first, source=CachedGpsReader(), workers=1)
+    assert first.left == {"read": 0, "cached": 0}
+    assert set(first._costs) == {"read"}  # nothing was cached on the first run
+    again = Eta()
+    plans = []
+    orig = again.plan
+    again.plan = lambda **kw: (plans.append(kw), orig(**kw))
+    build_routes(clips, eta=again, source=CachedGpsReader(), workers=3)
+    assert plans == [{"read": 0, "cached": 5}]
+    assert set(again._costs) == {"cached"}
 
-    class Source:
-        def cached(self, clip, brake_g=0.35):
-            return clip.path.name not in slow
 
-        def get(self, clip, brake_g=0.35):
-            if clip.path.name in slow:
-                time.sleep(PER)
-            return {"dur": 60.0, "fix": [], "brake": []}
-
-        def save(self):
-            pass
-
-    est = ReadEstimate()
-    seen = []  # (time, done, estimate)
-    build_routes(clips, source=Source(), workers=1, estimate=est,
-                 progress=lambda d, n, _m: seen.append((time.monotonic(), d, est.seconds_left())))
-    end = time.monotonic()
-    assert est.slow_left == 0 and est.fast_left == 0 and est.slow_done == 20
-    checked = 0
-    for t, done, left in seen:
-        actual = end - t
-        if left is None:
-            continue
-        # Reported before this clip's read: up to one read more than the estimate.
-        assert abs(left - actual) <= 0.35 * actual + 2 * PER, (done, left, actual)
-        checked += 1
-    assert checked >= 15
+def test_map_progress_text(app):
+    from betterdashcams.eta import Eta
+    from betterdashcams.gui.pages.map import map_eta_text
+    clock = [100.0]
+    eta = Eta(clock=lambda: clock[0], tau=0)
+    assert map_eta_text(eta) == ""
+    eta.plan(read=10, cached=5)
+    assert map_eta_text(eta) == " · 10 to read · estimating time left…"
+    for _ in range(5):
+        clock[0] += 0.001
+        eta.done("cached")
+    for _ in range(4):
+        clock[0] += 1.0
+        eta.done("read")
+    assert map_eta_text(eta) == " · about 0:06 left"

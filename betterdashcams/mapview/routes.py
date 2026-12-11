@@ -21,7 +21,6 @@ import json
 import os
 import struct
 import threading
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -167,7 +166,7 @@ class CachedGpsReader:
             return None
 
     def cached(self, clip: Clip, brake_g: float = 0.35) -> bool:
-        """True if ``get`` will answer from the cache without reading the file."""
+        """True if ``get`` would answer from the cache (no clip read)."""
         key = self.key(clip)
         with self._lock:
             hit = self.clips.get(key) if key else None
@@ -242,13 +241,12 @@ class LibraryGpsSource:
             return self._clips
 
     def cached(self, clip: Clip, brake_g: float = 0.35) -> bool:
-        """True if the library (or the fallback's cache) has this clip's GPS."""
+        """True if ``get`` would answer without reading the clip."""
         from ..library import clip_id
         lc = self._known().get(clip_id(clip.path.name))
         if lc is not None and lc.gps_points is not None:
             return True
-        cached = getattr(self.fallback, "cached", None)
-        return bool(cached and cached(clip, brake_g))
+        return _is_cached(self.fallback, clip, brake_g)
 
     def get(self, clip: Clip, brake_g: float = 0.35) -> dict:
         from ..library import clip_id
@@ -287,69 +285,15 @@ class LibraryGpsSource:
 ProgressFn = Callable[[int, int, str], None]
 
 
-class ReadEstimate:
-    """Time left to read the Map's GPS.
-
-    Clips already in the library or the GPS cache take a millisecond; clips
-    whose file has to be read take a large fraction of a second (more on a
-    card). Reads mix the two in any order (the trips on screen go first), so
-    "time so far / clips done" said 1:20 left when most of what remained was
-    cached, or far too little the other way round. This counts both kinds up
-    front and times each kind separately: left = slow clips left x time per
-    slow clip (recent ones weigh most) + the same for cached ones.
-
-    ``step`` is called from the reading thread and ``seconds_left`` from the
-    UI thread; a lock keeps the counts consistent."""
-
-    WINDOW = 40  # recent slow reads the rate is taken from
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.slow_left = self.fast_left = 0
-        self.slow_done = self.fast_done = 0
-        self._slow_times: list[float] = []
-        self._fast_time = 0.0
-        self._last: float | None = None
-
-    def plan(self, slow: int, fast: int) -> None:
-        with self._lock:
-            self.slow_left, self.fast_left = slow, fast
-            self._last = time.monotonic()
-
-    def step(self, slow: bool) -> None:
-        """One clip's GPS was used. The wall time since the previous one is
-        put down to it: with reads running ahead on several threads that is
-        the real pace, not one read's own time."""
-        now = time.monotonic()
-        with self._lock:
-            dt = now - self._last if self._last is not None else 0.0
-            self._last = now
-            if slow:
-                self.slow_left = max(0, self.slow_left - 1)
-                self.slow_done += 1
-                self._slow_times.append(dt)
-                if len(self._slow_times) > self.WINDOW:
-                    del self._slow_times[0]
-            else:
-                self.fast_left = max(0, self.fast_left - 1)
-                # The first cached read also loads the whole library's GPS
-                # in one query: not a per-clip cost.
-                if self.fast_done:
-                    self._fast_time += dt
-                self.fast_done += 1
-
-    def seconds_left(self) -> float | None:
-        """None until there is something to go on (a few slow reads)."""
-        with self._lock:
-            fast = (self._fast_time / max(self.fast_done - 1, 1)) * self.fast_left
-            if not self.slow_left:
-                return fast
-            if len(self._slow_times) < 3:
-                return None
-            per = sum(self._slow_times) / len(self._slow_times)
-            # Counts down between reads, but never below the reads still to come.
-            since = time.monotonic() - (self._last or time.monotonic())
-            return max(per * self.slow_left - since, per * (self.slow_left - 1)) + fast
+def _is_cached(source, clip: Clip, brake_g: float = 0.35) -> bool:
+    """Whether ``source`` has this clip's GPS without reading it (False if it can't tell)."""
+    fn = getattr(source, "cached", None)
+    if fn is None:
+        return False
+    try:
+        return bool(fn(clip, brake_g))
+    except Exception:
+        return False
 
 
 def build_routes(
@@ -365,7 +309,7 @@ def build_routes(
     first: Callable[[Trip], bool] | None = None,
     on_route: Callable[[TripRoute], None] | None = None,
     workers: int | None = None,
-    estimate: ReadEstimate | None = None,
+    eta=None,
 ) -> list[TripRoute]:
     """One TripRoute per trip and camera (front camera preferred, so each trip
     is drawn once). ``highlights`` are ``highlights.json`` files or folders
@@ -382,7 +326,9 @@ def build_routes(
     pins are added), so a caller can draw partial results.
     ``workers``: clips read at once (default ``read_workers()``); results are
     used in the same order as a one-at-a-time read, so routes are identical.
-    ``estimate``: filled in as clips are read, for a "time left" (``ReadEstimate``)."""
+    ``eta``: a ``betterdashcams.eta.Eta``; told which clips are already in the
+    library/cache (``"cached"``) and which must be read (``"read"``), and fed
+    each clip as it's done, so the time left is priced per kind."""
     source = source or CachedGpsReader()
     report = progress or (lambda *_: None)
     videos = filter_clips([c for c in clips if not c.is_photo], kinds=tuple(kinds))
@@ -390,17 +336,17 @@ def build_routes(
     total = len(videos)
     routes: list[TripRoute] = []
     by_stem: dict[str, tuple[TripRoute, int]] = {}
-    slow: set[int] | None = None
-    if estimate is not None:
-        todo = [c for t in trips for c in _route_clips(t)]
-        cached = getattr(source, "cached", None)
-        # Same brake_g as the reads below (source.get's default).
-        slow = {id(c) for c in todo if not (cached and cached(c))}
-        estimate.plan(len(slow), len(todo) - len(slow))
+    kinds: dict[int, str] | None = None
+    if eta is not None:
+        # get() is called with its default brake_g below, so ask the same.
+        kinds = {id(c): ("cached" if _is_cached(source, c) else "read")
+                 for t in trips for c in _route_clips(t)}
+        vals = list(kinds.values())
+        eta.plan(read=vals.count("read"), cached=vals.count("cached"))
     reader = _Prefetch(source, read_workers() if workers is None else workers)
     try:
         _read_routes(trips, total, routes, by_stem, reader, brake_g, report, first, on_route,
-                     estimate, slow)
+                     eta=eta, kinds=kinds)
     finally:
         reader.close()
         source.save()
@@ -484,7 +430,7 @@ def _upcoming(pending, first, current, limit: int) -> Iterator[Clip]:
 
 
 def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=None,
-                 on_route=None, estimate=None, slow=None) -> None:
+                 on_route=None, eta=None, kinds=None) -> None:
     done = 0
     since_save = 0
     pending = list(trips)
@@ -503,8 +449,8 @@ def _read_routes(trips, total, routes, by_stem, source, brake_g, report, first=N
             if prefetch:
                 source.ahead(_upcoming(pending, first, tclips[k:], 4 * source.n))
             entry = source.get(c)  # its per-clip "brake" is unused: see below
-            if estimate is not None:
-                estimate.step(id(c) in slow)
+            if eta is not None:
+                eta.done(kinds.get(id(c), "read") if kinds else "read")
             since_save += 1
             if since_save >= SAVE_EVERY:
                 since_save = 0

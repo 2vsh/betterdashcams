@@ -106,12 +106,17 @@ def run(args) -> int:
         model = load_model(settings)
         t0 = time.monotonic()
         failed = 0
+        from ..eta import Eta, file_units
+        sizes = [file_units(c.path) for c in todo]
+        eta = Eta(min_seconds=0)
+        eta.plan(clip=sum(sizes))
         for i, c in enumerate(todo, 1):
             stem = Path(c.path).stem
             try:
                 result = transcribe_clip(model, c.path, settings)
             except Exception as e:  # keep going on one bad clip (e.g. a truncated file)
                 failed += 1
+                eta.done("clip", sizes[i - 1])
                 print(f"[{i}/{len(todo)}] {stem}: FAILED {e}", file=sys.stderr)
                 continue
             start = _clip_start(c)
@@ -126,8 +131,11 @@ def run(args) -> int:
             }
             store.write_sidecars(out, doc)
             preview = " | ".join(s["text"] for s in doc["segments"])[:90] or "(no speech)"
-            eta = (time.monotonic() - t0) / i * (len(todo) - i)
-            print(f"[{i}/{len(todo)}] {stem}  {preview}  (eta {eta/60:.0f} min)", file=sys.stderr)
+            eta.done("clip", sizes[i - 1])
+            left = eta.seconds_left()
+            if left is None:
+                left = (time.monotonic() - t0) / i * (len(todo) - i)
+            print(f"[{i}/{len(todo)}] {stem}  {preview}  (eta {left/60:.0f} min)", file=sys.stderr)
         if failed:
             print(f"{failed} clip(s) failed", file=sys.stderr)
 
