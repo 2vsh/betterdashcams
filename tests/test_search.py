@@ -439,3 +439,114 @@ def test_360_clip_counts_once_in_index_stats(tmp_path):
                        score=0.3, raw_score=0.3, prob=0.5, view="rear")
     assert _clip_name(hit) == "VID_20261208_181530_00_002.insv (rear view)"
     assert "seen in the rear view" in hit.marker()["note"]
+
+
+# ---------------------------------------------------------------- Speed / Brake / Said columns
+
+def _speed_entry(d, stem, start, speeds, kind="drive"):
+    from betterdashcams.search.index import write_entry
+    n = len(speeds)
+    write_entry(d, stem, {"model": FakeEmbedder.model_id, "step": 1.0, "duration": float(n),
+                          "source": f"/card/DCIM/Movie/{stem}.MP4", "start": start,
+                          "kind": kind, "camera": "F", "braking": []},
+                times=[float(i) for i in range(n)], emb=np.ones((n, 3)) / np.sqrt(3),
+                speed=[np.nan if v is None else v for v in speeds], thumbs=[b"x"] * n)
+
+
+def test_brake_across_two_clips_uses_the_trip_wide_detector(tmp_path):
+    # 60 km/h to the end of one clip, then 30 -> 10 -> 5 in the next: on its
+    # own the second clip only shows 0.35 g, over the trip it is a hard brake.
+    _speed_entry(tmp_path, "2026_1204_125400_000100F", "2026-12-04T12:54:00", [60.0] * 10)
+    _speed_entry(tmp_path, "2026_1204_125410_000101F", "2026-12-04T12:54:10",
+                 [30.0, 10.0, 5.0] + [5.0] * 7)
+    # Same speeds 10 minutes later in another trip: no brake there.
+    _speed_entry(tmp_path, "2026_1204_130500_000102F", "2026-12-04T13:05:00",
+                 [30.0, 10.0, 5.0] + [5.0] * 7)
+    _speed_entry(tmp_path, "2026_1204_131000_000103F", "2026-12-04T13:10:00", [None] * 10)
+    idx = Index(tmp_path)
+    by_stem = dict(zip([s.stem for s in idx.sources], query.trip_brakes(idx)))
+    b = by_stem["2026_1204_125410_000101F"]
+    assert len(b) == 1 and b[0]["level"] in ("hard", "emergency") and -1 <= b[0]["offset"] <= 2
+    # The clip before sees the same stop just past its end.
+    assert by_stem["2026_1204_125400_000100F"][0]["offset"] == pytest.approx(b[0]["offset"] + 10)
+    assert by_stem["2026_1204_130500_000102F"] == []
+
+    near = query.search(idx, FakeEmbedder(), "x", top=10,
+                        filters=query.Filters(braking_within=2.0))
+    assert {m.stem for m in near} <= {"2026_1204_125400_000100F", "2026_1204_125410_000101F"}
+    assert near and all(" brake 0." in m.braking and "km/h" in m.braking for m in near)
+
+    pytest.importorskip("PySide6.QtWidgets")
+    from betterdashcams.gui.pages.search import brake_text
+    every = query.search(idx, FakeEmbedder(), "x", top=50, merge_gap=0)
+    texts = {m.stem: brake_text(m) for m in every}
+    assert texts["2026_1204_131000_000103F"] == "no GPS"
+    assert texts["2026_1204_130500_000102F"] == "none within 6 s"
+    assert all(m.speed_kmh is not None for m in every if m.stem != "2026_1204_131000_000103F")
+
+
+def test_said_column_reads_transcripts_without_the_boost(tmp_path):
+    from betterdashcams.transcribe.store import write_sidecars
+    idx_dir = tmp_path / "idx"
+    _speed_entry(idx_dir, "2026_1204_125400_000100F", "2026-12-04T12:54:00", [50.0] * 10)
+    _speed_entry(idx_dir, "2026_1204_131000_000103F", "2026-12-04T13:10:00", [50.0] * 10)
+    tdir = tmp_path / "tx"
+    write_sidecars(tdir, {"clip": "2026_1204_125400_000100F", "segments": [
+        {"start": 2.0, "end": 4.0, "text": " watch out for that truck"}]})
+    idx = Index(idx_dir)
+    tx = query.load_transcripts(tdir)
+    assert query.load_transcripts(tmp_path / "nope") is None
+
+    ms = {m.stem: m for m in query.search(idx, FakeEmbedder(), "truck", top=10,
+                                          transcripts=tx, boost_said=False)}
+    hit = ms["2026_1204_125400_000100F"]
+    assert hit.said == "watch out for that truck" and hit.transcribed is True
+    assert "said" not in hit.boosts and hit.score == hit.raw_score
+    assert ms["2026_1204_131000_000103F"].transcribed is False
+    # With the boost (CLI default) the clip where "truck" was said wins.
+    boosted = query.search(idx, FakeEmbedder(), "truck", top=10, transcripts=tx)
+    assert boosted[0].stem == "2026_1204_125400_000100F" and "said" in boosted[0].boosts
+    no_tx = query.search(idx, FakeEmbedder(), "truck", top=10)
+    assert all(m.transcribed is None for m in no_tx)
+
+    pytest.importorskip("PySide6.QtWidgets")
+    from betterdashcams.gui.pages.search import said_text
+    assert said_text(hit) == "watch out for that truck"
+    assert said_text(ms["2026_1204_131000_000103F"]) == "clip not transcribed"
+    assert said_text(no_tx[0]) == "no transcripts yet"
+
+
+@needs_ffmpeg
+def test_speed_brake_said_on_the_synthetic_card(tmp_path):
+    # The whole path on generated footage with real embedded GPS: index the
+    # card, then search; speeds, the hard brake in clip 101 and speech in 100.
+    from betterdashcams import synthetic
+    from betterdashcams.clips import scan_card
+    from betterdashcams.transcribe.store import write_sidecars
+    card = synthetic.default_card(tmp_path / "card")
+    idx_dir = tmp_path / "idx"
+    build.build(build.items_from_clips(scan_card(card.root)), idx_dir, FakeEmbedder(),
+                log=lambda _: None)
+    idx = Index(idx_dir)
+    c100, c101 = card.clip(100), card.clip(101)
+    tdir = tmp_path / "tx"
+    write_sidecars(tdir, {"clip": card.path(c100).stem, "segments": [
+        {"start": 6.0, "end": 11.0, "text": "pull over here"}]})
+    tx = query.load_transcripts(tdir)
+
+    near = query.search(idx, FakeEmbedder(), "road", top=5, transcripts=tx, boost_said=False,
+                        filters=query.Filters(braking_within=1.0))
+    assert near and all(m.clip_source.endswith(card.path(c101).name) for m in near)
+    lo, hi = card.facts["brake"]["at"]
+    assert all(lo - 1 <= m.offset <= hi + 1 and "brake" in m.braking for m in near)
+    assert all(m.speed_kmh is not None and m.transcribed is False for m in near)
+
+    said = query.search(idx, FakeEmbedder(), "road", top=5, transcripts=tx, boost_said=False,
+                        filters=query.Filters(said="pull over"))
+    # Clip 100 gets its first GPS fix 3 s in, so only later frames have a speed.
+    assert said and all(m.said == "pull over here" and m.gps for m in said)
+    assert all(m.speed_kmh is not None for m in said if m.offset >= 5)
+
+    no_gps = query.search(idx, FakeEmbedder(), "road", top=50, transcripts=tx,
+                          filters=query.Filters(stems={card.path(card.clip(104)).stem}))
+    assert no_gps and all(m.speed_kmh is None and m.gps is False for m in no_gps)

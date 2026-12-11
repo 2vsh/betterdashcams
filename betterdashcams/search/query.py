@@ -82,6 +82,8 @@ class Moment:
     combined_offset: float | None = None
     braking: str = ""      # nearby hard brake, if any
     said: str = ""         # nearby transcript text, if any
+    gps: bool | None = None          # the video has GPS speed at all (None: unknown, old results)
+    transcribed: bool | None = None  # clip has a transcript; None = no transcripts folder found
     boosts: list[str] = field(default_factory=list)
     recheck: dict | None = None        # {"yes": prob, "answer": text, "model": id}
     view: str | None = None            # 360 clips: which flat view matched (front/rear/left/right)
@@ -162,10 +164,13 @@ def combined_stems(sidecar: str | Path) -> set[str]:
     return {Path(c["file"]).stem for c in side.get("clips", [])} | {p.stem}
 
 
-def load_transcripts(folder: str | Path | None) -> dict[str, list[dict]]:
-    """Transcript segments per clip stem, from `bdc transcribe` output."""
+def load_transcripts(folder: str | Path | None) -> dict[str, list[dict]] | None:
+    """Transcript segments per clip stem, from `bdc transcribe` output.
+
+    None when there is no such folder (so results can say "no transcripts"
+    rather than "nothing said"); an empty dict for a folder with none yet."""
     if not folder or not Path(folder).is_dir():
-        return {}
+        return None
     from ..transcribe import store
     out: dict[str, list[dict]] = {}
     for doc in store.iter_transcripts(folder):
@@ -181,16 +186,85 @@ def _near_speech(segs: list[dict], t: float, within: float) -> list[dict]:
     return [s for s in segs if s["start"] - within <= t <= s["end"] + within]
 
 
+# Card clips more than this many seconds apart are different trips.
+TRIP_GAP_S = 5.0
+# A brake this far outside a video still counts as "near" a moment at its edge.
+_BRAKE_REACH_S = 15.0
+
+
+def trip_brakes(index: Index) -> list[list[dict]]:
+    """Hard brakes near each of ``index.sources`` (same order), found by the
+    shared trip-wide detector (``braking.detect_trip_braking``) like the Map,
+    Trip Viewer and Stats, so a stop across two clips is found and the
+    threshold is today's, not the one in force when the clip was indexed.
+
+    Card clips are chained into trips by their camera-clock start and length;
+    a combined video is one trip. Brake ``offset`` is seconds into that
+    source (it can be slightly negative or past its end for a brake in the
+    neighbouring clip). Cached on the index."""
+    cached = getattr(index, "_trip_brakes", None)
+    if cached is not None:
+        return cached
+    import math
+
+    from ..highlights.braking import detect_trip_braking
+    out: list[list[dict]] = [[] for _ in index.sources]
+    groups: dict[tuple, list[tuple[datetime, float, int]]] = {}
+    for n, s in enumerate(index.sources):
+        step = float(s.meta.get("step") or 1.0)
+        if step > 1.0 + 1e-6:
+            # Too sparse for a 2 s window: keep what indexing found.
+            out[n] = list(s.meta.get("braking") or [])
+            continue
+        dur = float(s.meta.get("duration") or (float(s.t[-1]) + step if len(s.t) else 0))
+        st = s.start
+        if st is None or s.meta.get("clips"):
+            key = ("own", n)
+            st = st or datetime.min
+        else:
+            key = ("card", s.meta.get("camera"), s.meta.get("view"), is_parking(s.meta))
+        groups.setdefault(key, []).append((st, dur, n))
+    for members in groups.values():
+        members.sort()
+        trips: list[list[tuple[datetime, float, int]]] = []
+        for m in members:
+            if trips:
+                pst, pdur, _ = trips[-1][-1]
+                gap = (m[0] - pst).total_seconds() - pdur
+                if -TRIP_GAP_S <= gap <= TRIP_GAP_S:
+                    trips[-1].append(m)
+                    continue
+            trips.append([m])
+        for trip in trips:
+            t0 = trip[0][0]
+            offs = [((st - t0).total_seconds(), dur, n) for st, dur, n in trip]
+            samples = []
+            for off, _dur, n in offs:
+                src = index.sources[n]
+                samples += [(off + float(t), float(v)) for t, v in zip(src.t, src.speed)
+                            if not math.isnan(float(v))]
+            if not samples:
+                continue
+            for e in detect_trip_braking(samples):
+                for off, dur, n in offs:
+                    rel = e.offset - off
+                    if -_BRAKE_REACH_S <= rel <= dur + _BRAKE_REACH_S:
+                        out[n].append({"offset": round(rel, 2), **e.extra, "detail": e.detail})
+    index._trip_brakes = out
+    return out
+
+
 # ------------------------------------------------------------------ search
 
 def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filters | None = None,
            negative: str | None = None, transcripts: dict[str, list[dict]] | None = None,
-           merge_gap: float = 4.0, text_vec=None) -> list[Moment]:
+           merge_gap: float = 4.0, text_vec=None, boost_said: bool = True) -> list[Moment]:
     """Best ``top`` moments for ``query``. ``embedder`` must match ``index.model_id``.
 
     Scoring (guesses, tune on real footage): cosine similarity of the frame to
     the description; minus half the similarity to ``negative``; plus 0.02 when
-    a word of the description was also said within 10 s (needs transcripts).
+    a word of the description was also said within 10 s (needs transcripts;
+    ``boost_said=False`` only shows what was said, without the boost).
     """
     import numpy as np
     f = filters or Filters()
@@ -204,10 +278,11 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
 
     # Per-frame filters, done per video with numpy.
     keep = np.ones(len(score), bool)
+    brakes = trip_brakes(index)
     said_re = re.compile(f.said, re.I) if f.said else None
     qwords = _words(query)
-    transcripts = transcripts or {}
-    for s in index.sources:
+    tx = transcripts or {}
+    for n, s in enumerate(index.sources):
         sl = slice(s.row0, s.row0 + len(s.t))
         m = s.meta
         ok = True
@@ -231,7 +306,7 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
         if f.max_speed is not None:
             k &= ~np.isnan(s.speed) & (s.speed <= f.max_speed)
         if f.braking_within is not None:
-            bt = np.array([b["offset"] for b in m.get("braking") or []], np.float32)
+            bt = np.array([b["offset"] for b in brakes[n]], np.float32)
             k &= (np.abs(s.t[:, None] - bt[None, :]) <= f.braking_within).any(1) if len(bt) \
                 else np.zeros(len(s.t), bool)
         if f.since or f.until or f.stems is not None:
@@ -244,16 +319,16 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
                 elif f.stems is not None and m.get("clips"):
                     if Path(original_clip(s, float(t))[0]).stem not in f.stems and s.stem not in f.stems:
                         k[i] = False
-        if said_re or (transcripts and qwords):
+        if said_re or (tx and boost_said and qwords):
             for i, t in enumerate(s.t):
                 if not k[i]:
                     continue
                 cpath, coff = original_clip(s, float(t))
-                segs = transcripts.get(Path(cpath).stem.upper(), [])
+                segs = tx.get(Path(cpath).stem.upper(), [])
                 near = _near_speech(segs, coff, f.said_within)
                 if said_re and not any(said_re.search(x["text"]) for x in near):
                     k[i] = False
-                elif qwords and any(qwords & _words(x["text"]) for x in near):
+                elif boost_said and qwords and any(qwords & _words(x["text"]) for x in near):
                     score[s.row0 + i] += 0.02
         keep[sl] = k
 
@@ -282,7 +357,8 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
             if examined > top * 50:
                 break
             continue
-        mo = _moment(index, embedder, query, src, i, float(score[row]), float(raw[row]), transcripts)
+        mo = _moment(index, embedder, query, src, i, float(score[row]), float(raw[row]), transcripts,
+                     brakes[si])
         moments.append(mo)
         open_.setdefault(si, []).append(mo)
     for r, mo in enumerate(moments, 1):
@@ -291,7 +367,7 @@ def search(index: Index, embedder, query: str, *, top: int = 40, filters: Filter
 
 
 def _moment(index, embedder, query, src: Source, i: int, score: float, raw: float,
-            transcripts) -> Moment:
+            transcripts, brakes: list[dict]) -> Moment:
     t = float(src.t[i])
     step = float(src.meta.get("step") or 1.0)
     w = src.wall(t)
@@ -304,10 +380,26 @@ def _moment(index, embedder, query, src: Source, i: int, score: float, raw: floa
                 speed_kmh=None if sp != sp else round(sp, 1),
                 locked=bool(src.meta.get("locked")), kind=str(src.meta.get("kind") or ""),
                 clip_source=cpath, clip_offset=round(coff, 2), view=src.meta.get("view"))
-    brakes = [b for b in src.meta.get("braking") or [] if abs(b["offset"] - t) <= 6]
-    if brakes:
-        mo.braking = brakes[0].get("detail", "hard brake")
-    segs = (transcripts or {}).get(Path(cpath).stem.upper(), [])
+    import math
+    mo.gps = any(not math.isnan(float(v)) for v in src.speed)
+    near_b = sorted((b for b in brakes if abs(b["offset"] - t) <= 6),
+                    key=lambda b: abs(b["offset"] - t))
+    if near_b:
+        b = near_b[0]
+        dt = b["offset"] - t
+        when = "here" if abs(dt) < 0.5 else f"{abs(dt):.0f} s {'later' if dt > 0 else 'before'}"
+        if "g" in b:
+            from ..highlights.braking import brake_label
+            what = brake_label(float(b["g"]))
+            if "from_kmh" in b and "to_kmh" in b:
+                what += f", {b['from_kmh']:.0f} → {b['to_kmh']:.0f} km/h"
+        else:
+            what = b.get("detail", "hard brake")
+        mo.braking = f"{what} ({when})"
+    stem = Path(cpath).stem.upper()
+    if transcripts is not None:
+        mo.transcribed = stem in transcripts
+    segs = (transcripts or {}).get(stem, [])
     near = _near_speech(segs, coff, 10)
     if near:
         mo.said = " ".join(x["text"].strip() for x in near)[:200]
