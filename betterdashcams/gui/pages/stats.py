@@ -171,6 +171,7 @@ class StatsPage(Page):
         self.metric_box.currentTextChanged.connect(lambda _: self._changed("metric"))
         self.brake_spin.editingFinished.connect(self._brake_changed)
         self._show_empty("Open this page to read your library.")
+        ctx.library_changed.connect(self._library_changed)
 
     # ------------------------------------------------------------ helpers
     @property
@@ -208,6 +209,11 @@ class StatsPage(Page):
         for c in self.charts:
             c.empty_text = why
             c.set_data([], [])
+
+    def _library_changed(self, _root: str = "") -> None:
+        # Hidden: on_shown re-reads when the library's stamp changed.
+        if self.isVisible() and not getattr(self, "_loading", False):
+            self.on_shown()
 
     # ------------------------------------------------------------ loading
     def on_shown(self) -> None:

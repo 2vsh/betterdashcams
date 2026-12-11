@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from ...combine.trips import DEFAULT_GAP_SECONDS
 from ...mapview.filters import MapFilter
 from ...mapview.places import Place, frequent_stops, nearest_place
-from ...mapview.routes import MapEvent, TripRoute, build_routes
+from ...mapview.routes import MapEvent, ReadEstimate, TripRoute, build_routes
 from ...viewer.markers import LANE_LABELS, fmt_clock
 from ..context import CardScan
 from ..jobs import fmt_secs
@@ -46,6 +46,19 @@ def empty_map_text(routes, no_gps: int) -> str:
                  "connected during recording.")
     return text
 
+
+
+def eta_text(est) -> str:
+    """'about 1:20 left' from a ReadEstimate, or what it's waiting on."""
+    left = est.seconds_left()
+    if left is None:
+        return "working out the time left…"
+    if left < 5:
+        return "a few seconds left"
+    # Round so it doesn't flicker every update: 10 s steps past 2 minutes.
+    step = 10 if left > 120 else 5
+    left = step * round(left / step)
+    return f"about {fmt_secs(left)} left"
 
 class MapPage(Page):
     title = "Map"
@@ -311,6 +324,7 @@ class MapPage(Page):
         self.pick: Pick | None = None
         ctx.timeline_markers_added.connect(lambda _m: self._dirty_rebuild())
         ctx.scan_progress.connect(self._card_scan_progress)
+        ctx.library_changed.connect(self._library_changed)
         ctx.scan_failed.connect(lambda _m: None if self._building else self._set_busy(None))
         self._ready = True
         self._refresh_places()
@@ -332,6 +346,12 @@ class MapPage(Page):
         if self._dirty and (self.ctx.scan is not None or self._library() is not None):
             self.rebuild()
         self.canvas.setFocus()
+
+    def _library_changed(self, _root: str = "") -> None:
+        """An import (or its follow-ups) changed the library: new clips and
+        highlight pins. Re-read now if on screen, else when next shown."""
+        if self.source_box.currentText() != "card only":
+            self._dirty_rebuild()
 
     def _dirty_rebuild(self) -> None:
         self._dirty = True
@@ -378,6 +398,7 @@ class MapPage(Page):
         self._partial = []
         self.rebuild_btn.setEnabled(False)
         self._t0 = time.monotonic()
+        est = self._estimate = ReadEstimate()
         self._set_busy("Reading GPS", "Looking for clips…")
         def work(task):
             from ...library import clip_id
@@ -396,6 +417,7 @@ class MapPage(Page):
             for c in card_clips:
                 clips.setdefault(clip_id(c.path.name), c)
             src = LibraryGpsSource(lib) if lib is not None else CachedGpsReader()
+            task.eta = est.seconds_left  # the Jobs dock's ETA too
             # Trips matching the filters on screen go first; asked again per trip,
             # so changing the dates or Parking mid-read retargets it without a restart.
             routes = build_routes(
@@ -403,7 +425,8 @@ class MapPage(Page):
                 progress=task.progress,
                 first=lambda t: self._want.wants(t.start.date(), t.kind),
                 # A copy: the worker still adds highlight pins to the original.
-                on_route=lambda r: task.partial(dataclasses.replace(r, events=list(r.events))))
+                on_route=lambda r: task.partial(dataclasses.replace(r, events=list(r.events))),
+                estimate=est)
             return routes, src, in_lib, len(clips) - in_lib
 
         def done(result):
@@ -494,12 +517,9 @@ class MapPage(Page):
             self._set_busy("Reading GPS", msg)
             return
         detail = f"{done:,} / {total:,} clips"
-        elapsed = time.monotonic() - self._t0
-        # ETA once there's enough to go on; cached clips are fast, so the
-        # early rate overstates the time left and it settles as it goes.
-        if 0 < done < total and elapsed > 2:
-            left = elapsed / done * (total - done)
-            detail += f" · about {fmt_secs(left)} left"
+        est = getattr(self, "_estimate", None)
+        if est is not None and 0 < done < total:
+            detail += f" · {eta_text(est)}"
         self._set_busy("Reading GPS", detail, done / total)
 
     def _set_busy(self, title: str | None, detail: str = "",

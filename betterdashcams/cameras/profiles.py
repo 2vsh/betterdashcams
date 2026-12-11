@@ -354,14 +354,17 @@ def file_time(path: str | os.PathLike) -> datetime | None:
     return (mtime - timedelta(seconds=dur)).replace(microsecond=0)
 
 
-def sidecars(path: str | os.PathLike) -> list[Path]:
-    """GPS / sensor files next to a clip with the same stem (any case)."""
+def sidecars(path: str | os.PathLike, names: list[str] | None = None) -> list[Path]:
+    """GPS / sensor files next to a clip with the same stem (any case).
+    ``names``: the folder's listing, when the caller already has it (a loop
+    over a whole card would otherwise list the folder once per clip)."""
     p = Path(path)
     out = []
-    try:
-        names = os.listdir(p.parent)
-    except OSError:
-        return out
+    if names is None:
+        try:
+            names = os.listdir(p.parent)
+        except OSError:
+            return out
     stem = p.stem.upper()
     for n in sorted(names):
         q = Path(n)

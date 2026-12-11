@@ -342,6 +342,11 @@ external drive, so you keep them.
 * Every copy is read back and hash-checked before it counts. Files already in
   the library are skipped; a different file with the same name goes to
   `Conflicts/` instead of overwriting anything.
+* **Plugging the same card in again** imports only what's new since last
+  time. A clip the camera locked meanwhile (moved to `RO`) is moved inside the
+  library too, not copied again. Combine re-joins only trips that got new
+  clips, highlights are found for the new days (earlier ones are kept), and
+  the Map and Stats pick up the new clips by themselves.
 * Copying stops before the library drive has less than **Keep free** left.
 * **Check: safe to wipe?** re-reads the whole card and says *safe to wipe*
   only when every file is in the library byte for byte. Then format the card

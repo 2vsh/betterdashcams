@@ -429,3 +429,52 @@ def test_choosing_a_card_never_touches_it_on_the_ui_thread(app, tmp_path, monkey
     ctx.set_card(str(tmp_path / "stuck-card"))
     assert wait(app, lambda: not ctx.scanning)
     assert calls and not any(calls)
+
+
+@pytest.mark.parametrize("slow_first", [False, True])
+def test_time_left_counts_cached_clips_as_free(tmp_path, slow_first):
+    """The Map's "about X left": cached clips cost nothing, so the time left
+    is the slow (file) reads still to come times their pace. The old
+    "time so far / done" said far too little after a run of cached clips,
+    and far too much once only cached clips were left."""
+    from betterdashcams.clips import parse_name
+    from betterdashcams.mapview.routes import ReadEstimate
+    m = tmp_path / "card" / "DCIM" / "Movie"
+    m.mkdir(parents=True)
+    t0 = dt.datetime(2026, 12, 4, 8, 0)
+    clips, slow = [], set()
+    for i in range(40):
+        p = m / f"{t0 + dt.timedelta(minutes=i):%Y_%m%d_%H%M%S}_{i:06d}F.MP4"
+        p.write_bytes(b"\0")
+        clips.append(parse_name(p))
+        if (i < 20) == slow_first:
+            slow.add(p.name)
+    PER = 0.04
+
+    class Source:
+        def cached(self, clip, brake_g=0.35):
+            return clip.path.name not in slow
+
+        def get(self, clip, brake_g=0.35):
+            if clip.path.name in slow:
+                time.sleep(PER)
+            return {"dur": 60.0, "fix": [], "brake": []}
+
+        def save(self):
+            pass
+
+    est = ReadEstimate()
+    seen = []  # (time, done, estimate)
+    build_routes(clips, source=Source(), workers=1, estimate=est,
+                 progress=lambda d, n, _m: seen.append((time.monotonic(), d, est.seconds_left())))
+    end = time.monotonic()
+    assert est.slow_left == 0 and est.fast_left == 0 and est.slow_done == 20
+    checked = 0
+    for t, done, left in seen:
+        actual = end - t
+        if left is None:
+            continue
+        # Reported before this clip's read: up to one read more than the estimate.
+        assert abs(left - actual) <= 0.35 * actual + 2 * PER, (done, left, actual)
+        checked += 1
+    assert checked >= 15

@@ -127,7 +127,15 @@ class Job:
 
     @property
     def eta(self) -> float | None:
-        if self.state != RUNNING or not self.total or not self.done:
+        if self.state != RUNNING:
+            return None
+        own = getattr(self.handle, "eta", None)
+        if own is not None:
+            try:
+                return own()
+            except Exception:
+                return None
+        if not self.total or not self.done:
             return None
         return self.elapsed / self.done * (self.total - self.done)
 

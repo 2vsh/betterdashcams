@@ -410,12 +410,18 @@ class ImportPage(Page):
                                 f"{why}</span>")
             return
         result = core.Result(**res)
+        if result.copied or result.moved or result.adopted:
+            self.ctx.library_changed.emit(result.library)
         followups = core.followup_commands(
             result, combine=self.do_combine.isChecked(),
             transcribe=self.do_transcribe.isChecked(),
             highlights=self.do_highlights.isChecked(), model=self.model.currentText())
         for title, args in followups:
-            self.ctx.jobs.submit(title, args)
+            # New highlight pins show on the Map: tell it once they're written.
+            done = None
+            if args and args[0] == "highlights":
+                done = lambda _j, root=result.library: self.ctx.library_changed.emit(root)
+            self.ctx.jobs.submit(title, args, on_finish=done)
         color = "#2a2" if result.ok else "#c33"
         queued = f" Queued: {', '.join(t for t, _ in followups)}." if followups else ""
         self.banner.setText(

@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ..clips import filter_clips, scan_card
+from ..library import is_library
 from .join import join_trip, output_name
 from .trips import DEFAULT_GAP_SECONDS, group_trips
 
@@ -100,7 +101,7 @@ def cmd_combine(args) -> int:
     if not card.exists():
         print(f"not found: {card}", file=sys.stderr)
         return 2
-    if _inside(out_dir, card):
+    if _inside(out_dir, card) and not is_library(card):
         print("Refusing to write inside the card folder. Pick an output folder elsewhere.",
               file=sys.stderr)
         return 2
