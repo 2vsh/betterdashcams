@@ -181,12 +181,13 @@ def pipeline_on() -> bool:
     return os.environ.get("BDC_IMPORT_PIPELINE", "1").strip() not in ("0", "no", "off", "false")
 
 
-def _finish_new(src: Path, dst: Path, tmp: Path, digest: str, clip: Clip):
+def _finish_new(src: Path, dst: Path, tmp: Path, digest: str, clip: Clip,
+                names: list[str] | None = None):
     """Check stage of a new file (helper thread): verify + rename, copy its
     sidecar files, then read duration and GPS from the library copy. Returns ``read_index`` data, or
     None for a photo. Never touches the database."""
     finish_copy(src, dst, tmp, digest)
-    copy_sidecars(src, dst)  # small; some cameras keep the GPS in them
+    copy_sidecars(src, dst, names)  # small; some cameras keep the GPS in them
     if clip.is_photo:
         return None
     return read_index(SimpleNamespace(duration=None, utc_offset_hours=None, path=dst,
@@ -200,18 +201,41 @@ def card_rel(clip: Clip, card_root: Path) -> str:
     return "/".join(("DCIM", *rel.parts))
 
 
-def copy_sidecars(src_clip: Path, dst_clip: Path) -> int:
+def copy_sidecars(src_clip: Path, dst_clip: Path, names: list[str] | None = None) -> int:
     """Copy (verified) the GPS / sensor files some cameras write next to a
     clip (BlackVue .gps/.3gf, .nmea, .gpx) so the library copy keeps its GPS.
+    ``names``: listing of the clip's card folder, if already read.
     Returns how many were copied."""
     n = 0
-    for sc in sidecars(src_clip):
+    for sc in sidecars(src_clip, names):
         dst = dst_clip.with_name(dst_clip.stem + sc.suffix)
         if dst.exists() and dst.stat().st_size == sc.stat().st_size:
             continue
         copy_verified(sc, dst)
         n += 1
     return n
+
+
+class SidecarNames:
+    """GPS/sensor file names per card folder, listed once. ``sidecars()``
+    lists the clip's whole folder each call, which on a 1,000-clip card made
+    re-imports and checks spend seconds re-reading the same listing."""
+
+    def __init__(self):
+        self._names: dict[Path, list[str]] = {}
+
+    def __call__(self, clip: Path) -> list[str]:
+        folder = Path(clip).parent
+        names = self._names.get(folder)
+        if names is None:
+            try:
+                # Only GPS/sensor files: most cards have none, so this stays tiny.
+                names = [n for n in os.listdir(folder)
+                         if os.path.splitext(n)[1].lower() in SIDECAR_EXTS]
+            except OSError:
+                names = []
+            self._names[folder] = names
+        return names
 
 
 def _move_sidecars(src_clip: Path, dst_clip: Path) -> None:
@@ -341,9 +365,10 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
 
     work = plan.by(NEW, CONFLICT, MOVE, ADOPT)
     res.skipped = len(plan.by(HAVE))
+    card_names = SidecarNames()
     for it in plan.by(HAVE):  # clips imported before their GPS files were copied
         try:
-            copy_sidecars(it.clip.path, lib.path(it.rel))
+            copy_sidecars(it.clip.path, lib.path(it.rel), card_names(it.clip.path))
         except (OSError, ValueError) as e:
             res.errors.append(f"{it.clip.path.name} GPS file: {e}")
     n = len(work)
@@ -405,7 +430,7 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
                     _move_sidecars(src, dst)
                 else:
                     copy_verified(it.clip.path, dst)
-                copy_sidecars(it.clip.path, dst)
+                copy_sidecars(it.clip.path, dst, card_names(it.clip.path))
                 lib.record(it.clip, it.rel, it.size, card_hash, card_id)
                 res.moved += 1
                 log(f"{prefix} locked by camera, moved in library: {e.rel} -> {it.rel}")
@@ -447,7 +472,7 @@ def run_import(plan: Plan, *, card_label: str = "", card_id: str = "",
             tmp, it.digest = copy_part(src, dst)
             rate = _rate(it.size, t1)
             settle()  # the previous file's check ran while this one copied
-            job = (_finish_new, src, dst, tmp, it.digest, it.clip)
+            job = (_finish_new, src, dst, tmp, it.digest, it.clip, card_names(src))
             if pool is not None:
                 fut = pool.submit(*job)
             else:
@@ -536,6 +561,7 @@ def check_card(card: str | os.PathLike, library: Library, *, deep: bool = False,
 
 
 def _check_clips(clips, card, library, res, known_ids, deep_pool, log) -> None:
+    card_names = SidecarNames()
     n = len(clips)
     for i, c in enumerate(clips, 1):
         name = c.path.name
@@ -571,7 +597,7 @@ def _check_clips(clips, card, library, res, known_ids, deep_pool, log) -> None:
             log(f"[{i}/{n}] LIBRARY COPY DAMAGED {e.rel}")
             continue
         lib_copy = library.path(e.rel)
-        lost = [sc.name for sc in sidecars(c.path)
+        lost = [sc.name for sc in sidecars(c.path, card_names(c.path))
                 if not lib_copy.with_name(lib_copy.stem + sc.suffix).exists()]
         if lost:
             res.missing += lost

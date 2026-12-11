@@ -328,6 +328,7 @@ class MapPage(Page):
         self.pick: Pick | None = None
         ctx.timeline_markers_added.connect(lambda _m: self._dirty_rebuild())
         ctx.scan_progress.connect(self._card_scan_progress)
+        ctx.library_changed.connect(self._library_changed)
         ctx.scan_failed.connect(lambda _m: None if self._building else self._set_busy(None))
         self._ready = True
         self._refresh_places()
@@ -349,6 +350,12 @@ class MapPage(Page):
         if self._dirty and (self.ctx.scan is not None or self._library() is not None):
             self.rebuild()
         self.canvas.setFocus()
+
+    def _library_changed(self, _root: str = "") -> None:
+        """An import (or its follow-ups) changed the library: new clips and
+        highlight pins. Re-read now if on screen, else when next shown."""
+        if self.source_box.currentText() != "card only":
+            self._dirty_rebuild()
 
     def _dirty_rebuild(self) -> None:
         self._dirty = True

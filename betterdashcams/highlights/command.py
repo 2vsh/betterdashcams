@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from ..clips import filter_clips, scan_card
+from ..library import is_library
 from . import braking
 from . import cut as cutter
 from .detect import Settings, find_moments
@@ -77,9 +78,34 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _earlier_moments(path: Path, card: Path, clips, args) -> list[dict]:
+    """Moments from the last run that this run didn't look at again.
+
+    After an import only the new days are scanned (``--date``); without this,
+    highlights.json would forget every earlier moment (and the Map, Trip
+    Viewer and reels would lose those pins). Only for a run limited by date
+    or time, on the same footage; a full run replaces the file."""
+    if not (args.date or args.since or args.until) or not path.is_file():
+        return []
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        same = Path(doc.get("card", "")).resolve() == card.resolve()
+    except (OSError, ValueError, TypeError):
+        return []
+    if not same:
+        return []
+    scanned = {Path(c.path).stem.upper() for c in clips}
+    keep = []
+    for rec in doc.get("moments") or []:
+        stems = {Path(str(e.get("clip", ""))).stem.upper() for e in rec.get("events") or []}
+        if stems and not stems & scanned:
+            keep.append(rec)
+    return keep
+
+
 def run(args) -> int:
     card = Path(args.card)
-    if _inside(args.out, card):
+    if _inside(args.out, card) and not is_library(card):
         print("error: --out must not be on the card; the card is never written to.", file=sys.stderr)
         return 2
     kinds = ("drive", "parking") if args.kind == "all" else (args.kind,)
@@ -141,6 +167,11 @@ def run(args) -> int:
         detail = "; ".join(f"{e['kind']}: {e['detail']}" for e in rec["events"][:3])
         print(f"{m.start:%Y-%m-%d %H:%M:%S}  score {m.score:5.1f}  {label:<18} {detail}")
 
+    kept = _earlier_moments(out / "highlights.json", card, clips, args)
+    if kept:
+        records = sorted(kept + records, key=lambda r: r.get("start", ""))
+        print(f"Kept {len(kept)} earlier moment(s) from other days in highlights.json",
+              file=sys.stderr)
     (out / "highlights.json").write_text(json.dumps(
         {"card": str(card), "generated": dt.datetime.now().isoformat(timespec="seconds"),
          "settings": {k: v for k, v in vars(args).items() if k not in ("func",)

@@ -98,6 +98,13 @@ CREATE INDEX IF NOT EXISTS results_kind ON results(kind);
 """
 
 
+def is_library(root: str | os.PathLike) -> bool:
+    """True if ``root`` is a footage library (not a camera card). A library is
+    on the computer, so commands may write their output inside it
+    (Combined/, Highlights/...); a card is never written to."""
+    return (Path(root) / ".bdc" / "library.db").exists()
+
+
 def clip_id(name: str | os.PathLike) -> str:
     """Stable ID of a camera file: its stem in upper case."""
     return Path(name).stem.upper()

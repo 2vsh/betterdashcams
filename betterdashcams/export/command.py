@@ -13,6 +13,7 @@ from pathlib import Path
 from ..clips import filter_clips, parse_name, scan_card
 from ..ffmpeg import FFmpegError
 from ..highlights import cut as cutter
+from ..library import is_library
 from .overlay import OverlayOptions
 from .render import ENCODERS, RENDERERS, EncodeOptions, Segment, concat, render_segment
 from .telemetry import coverage, gps_source, segment_samples, top_speed
@@ -108,18 +109,14 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _is_library(root: Path) -> bool:
-    return (root / ".bdc" / "library.db").exists()
-
-
 def _dest(args, default_name: str) -> Path | None:
     src = Path(args.source)
     out = args.out
     if out is None:
-        out = src / EXPORTS if _is_library(src) else Path("exports")
+        out = src / EXPORTS if is_library(src) else Path("exports")
     if out.suffix.lower() not in (".mp4", ".mov", ".mkv"):
         out = out / default_name
-    if not _is_library(src) and _inside(out, src):
+    if not is_library(src) and _inside(out, src):
         print("error: --out must not be on the card; the card is never written to.", file=sys.stderr)
         return None
     if out.exists() and not args.overwrite and not args.dry_run and not args.still:

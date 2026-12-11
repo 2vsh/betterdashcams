@@ -92,6 +92,10 @@ class AppContext(QObject):
     # Result of each look for plugged-in cards (volumes.Detection). The card
     # bar and the Import page both listen: one detector for the whole app.
     cards_detected = Signal(object)
+    # The footage library changed (an import, or a follow-up combine /
+    # highlights run, finished). Pages that read the library (Map, Stats)
+    # mark themselves stale and re-read when shown. Arg: library root.
+    library_changed = Signal(str)
 
     CARD_POLL_MS = 3000
 
