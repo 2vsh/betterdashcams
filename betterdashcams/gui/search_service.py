@@ -36,6 +36,7 @@ class SearchService:
         self._index_sig = None
         self.embedder = None
         self._emb_key = None
+        self._tx = None       # (signature, transcripts) of the last transcripts folder read
 
     def missing(self) -> list[str]:
         from ..search.models import missing_packages
@@ -51,6 +52,21 @@ class SearchService:
                 self._index_sig = sig
             return self.index
 
+    def transcripts(self, folders):
+        """Transcripts of the first existing folder in ``folders`` (a path or a
+        list), re-read only when its .json files change; None if none exists."""
+        from ..search.query import load_transcripts
+        if isinstance(folders, (str, Path)):
+            folders = [folders]
+        d = next((str(f) for f in folders or [] if f and Path(f).is_dir()), None)
+        if d is None:
+            return None
+        files = sorted(Path(d).glob("*.json"))
+        sig = (d, len(files), max((f.stat().st_mtime_ns for f in files), default=0))
+        if self._tx is None or self._tx[0] != sig:
+            self._tx = (sig, load_transcripts(d))
+        return self._tx[1]
+
     def _embedder(self, model_id: str, device: str):
         from ..search.models import Embedder
         key = (model_id, device)
@@ -61,25 +77,27 @@ class SearchService:
         return self.embedder
 
     def search_async(self, index_dir: str, query: str, *, filters=None, top: int = 40,
-                     negative: str | None = None, transcripts_dir: str | None = None,
+                     negative: str | None = None, transcripts_dir=None, boost_said: bool = True,
                      device: str = "auto", combined: str | None = None,
                      on_done: Callable, on_error: Callable[[str], None],
                      on_status: Callable[[str], None] | None = None, jobs=None) -> None:
         """Search on a worker thread; ``on_done((index, moments, seconds))`` on the UI thread.
         ``jobs``: the app's JobManager, so a slow search (first model load) shows
-        in the Jobs dock like other long reads."""
+        in the Jobs dock like other long reads. ``transcripts_dir``: a folder or
+        a list of candidate folders; the first that exists is used."""
         import time
 
         def work():
-            from ..search.query import load_transcripts, map_to_combined, search
+            from ..search.query import map_to_combined, search
             t0 = time.monotonic()
             idx = self.load_index(index_dir)
             if not len(idx):
                 raise RuntimeError(f"The index in {index_dir} is empty. Index the card first.")
             with self._lock:
+                tx = self.transcripts(transcripts_dir)
                 emb = self._embedder(idx.model_id, device)
                 moments = search(idx, emb, query, top=top, filters=filters, negative=negative,
-                                 transcripts=load_transcripts(transcripts_dir))
+                                 transcripts=tx, boost_said=boost_said)
             if combined:
                 moments = map_to_combined(moments, combined)
             return idx, moments, time.monotonic() - t0

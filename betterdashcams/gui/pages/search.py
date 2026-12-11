@@ -59,6 +59,28 @@ def _has_parking(index) -> bool:
     return any(is_parking(src.meta) for src in getattr(index, "sources", None) or [])
 
 
+def brake_text(m) -> str:
+    """Brake column: the nearby hard brake, or why there is none, never blank."""
+    if m.braking:
+        return m.braking
+    if m.gps is False or (m.gps is None and m.speed_kmh is None):
+        return "no GPS"
+    if m.gps is None:
+        return ""  # results saved by an older version: unknown
+    return "none within 6 s"
+
+
+def said_text(m) -> str:
+    """Said column: what was said within 10 s, or why nothing shows."""
+    if m.said:
+        return m.said
+    if m.transcribed is None:
+        return "no transcripts yet"
+    if m.transcribed is False:
+        return "clip not transcribed"
+    return "nothing said within 10 s"
+
+
 def _clip_name(m) -> str:
     """The clip a hit is in; for 360 footage also the view it was seen in."""
     name = Path(m.clip_source or m.source).name
@@ -662,10 +684,21 @@ class SearchPage(Page):
             f.stems = combined_stems(self.combined.text())
         return f
 
-    def _transcripts_dir(self) -> str | None:
-        if not self.use_transcripts.isChecked() and not self.said.text().strip():
-            return None
-        return str(self.ctx.settings.value("transcribe/out", "") or "") or None
+    def _transcripts_dirs(self) -> list[str]:
+        """Where transcripts may be, best first: the Transcribe page's folder,
+        the footage library's Transcripts, then the Transcribe default. Always
+        looked up so the Said column fills in; the score boost is optional."""
+        from ...library import default_library
+        cands = [str(self.ctx.settings.value("transcribe/out", "") or "")]
+        try:
+            lib = default_library()
+        except Exception:  # noqa: BLE001 - a broken config just means no library
+            lib = None
+        if lib:
+            from ...library import Library
+            cands.append(str(Library(lib).transcripts))
+        cands.append(str(Path.home() / "dashcam" / "transcripts"))
+        return [c for c in cands if c]
 
     def _search(self):
         query = self.query.text().strip()
@@ -711,7 +744,8 @@ class SearchPage(Page):
         self.svc.search_async(
             self.index_dir.path() or default_index_dir(), query, filters=filters,
             top=self.top.value(), negative=self.negative.text().strip() or None,
-            transcripts_dir=self._transcripts_dir(), device=self.device.currentText(),
+            transcripts_dir=self._transcripts_dirs(),
+            boost_said=self.use_transcripts.isChecked(), device=self.device.currentText(),
             combined=self.combined.text() or None, on_done=done, on_error=fail,
             on_status=self._set_status, jobs=self.ctx.jobs)
 
@@ -744,9 +778,11 @@ class SearchPage(Page):
             args += ["--said", self.said.text().strip()]
         if self.combined.text():
             args += ["--combined", self.combined.text()]
-        tdir = self._transcripts_dir()
+        tdir = next((d for d in self._transcripts_dirs() if Path(d).is_dir()), None)
         if tdir:
             args += ["--transcripts", tdir]
+            if not self.use_transcripts.isChecked():
+                args.append("--no-boost")
         out.unlink(missing_ok=True)
         self.last_query = query
 
@@ -814,8 +850,9 @@ class SearchPage(Page):
             rows.append([
                 m.rank, (when, m.time or ""), (f"{m.score:.3f}", m.score), (f"{m.prob:.0%}", m.prob),
                 (vis, yv if isinstance(yv, float) and not math.isnan(yv) else -1),
-                (f"{m.speed_kmh:.0f}" if m.speed_kmh is not None else "", m.speed_kmh if m.speed_kmh is not None else -1),
-                m.braking, m.said[:80], _clip_name(m),
+                (f"{m.speed_kmh:.0f}" if m.speed_kmh is not None else "no GPS",
+                 m.speed_kmh if m.speed_kmh is not None else -1),
+                brake_text(m), said_text(m)[:80], _clip_name(m),
                 (fmt_secs(m.clip_offset), m.clip_offset),
                 (fmt_secs(m.combined_offset) if m.combined_offset is not None else "",
                  m.combined_offset if m.combined_offset is not None else -1),
@@ -830,10 +867,8 @@ class SearchPage(Page):
                  f"score {m.score:.4f} (raw {m.raw_score:.4f}), model match {m.prob:.1%}"]
         if m.combined_offset is not None:
             lines.append(f"combined video @ {fmt_secs(m.combined_offset)}")
-        if m.braking:
-            lines.append(f"hard brake: {m.braking}")
-        if m.said:
-            lines.append(f"said: {m.said}")
+        lines.append(f"hard brake: {brake_text(m)}")
+        lines.append(f"said: {said_text(m)}")
         if m.recheck:
             lines.append(f"vision: {m.recheck.get('answer')}")
         return "\n".join(lines)
@@ -907,8 +942,9 @@ class SearchPage(Page):
                  ("Kind", m.kind + (" · locked" if m.locked else ""))]
         if m.combined_offset is not None:
             items.append(("Combined video", f"{Path(m.combined).name} @ {fmt_secs(m.combined_offset)}"))
-        if m.braking:
-            items.append(("Hard brake", m.braking))
+        items.append(("Hard brake", brake_text(m)))
+        if not m.said:
+            items.append(("Said", said_text(m)))
         if m.boosts:
             items.append(("Boosts", ", ".join(m.boosts)))
         self.detail.set_items(items)

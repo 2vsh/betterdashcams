@@ -68,7 +68,10 @@ def add_parser(sub) -> None:
     s.add_argument("--until")
     s.add_argument("--combined", metavar="TRIP.mp4|.json",
                    help="only this combined trip video, with times inside it")
-    s.add_argument("--transcripts", help="transcripts folder: boosts moments where the words were said")
+    s.add_argument("--transcripts", help="transcripts folder: shows what was said near each moment "
+                   "and boosts moments where the words were said")
+    s.add_argument("--no-boost", action="store_true",
+                   help="with --transcripts: show what was said but don't boost scores")
     s.add_argument("--said", metavar="REGEX", help="only moments near speech matching this")
     s.add_argument("--recheck", type=int, nargs="?", const=10, default=0, metavar="N",
                    help="ask a vision-language model about the top N (default 10) and re-rank")
@@ -160,7 +163,7 @@ def run_search(args) -> int:
     if args.combined:
         f.stems = combined_stems(args.combined)
     moments = search(idx, emb, args.query, top=args.top, filters=f, negative=args.negative,
-                     transcripts=load_transcripts(args.transcripts))
+                     transcripts=load_transcripts(args.transcripts), boost_said=not args.no_boost)
     if args.combined:
         moments = map_to_combined(moments, args.combined)
     if args.recheck and moments:
