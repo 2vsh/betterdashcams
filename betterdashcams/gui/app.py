@@ -7,9 +7,9 @@ import shutil
 import sys
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QKeySequence, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QDockWidget, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+    QApplication, QDockWidget, QStyle, QStyledItemDelegate, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
 )
@@ -30,6 +30,49 @@ def _scrolling(page: QWidget) -> QScrollArea:
     area.setFrameShape(QFrame.NoFrame)
     area.setFocusPolicy(Qt.NoFocus)  # Tab and the page's own keys go to the page
     return area
+
+
+NAV_STATUS = Qt.UserRole + 1  # the short status line under a sidebar entry
+
+
+class NavDelegate(QStyledItemDelegate):
+    """Sidebar entry: the page name, and under it in small grey text what the
+    page has to say (clips on the card, how much is transcribed/indexed ...)."""
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        if index.data(NAV_STATUS):
+            size.setHeight(size.height() + option.fontMetrics.height() - 2)
+        return size
+
+    def paint(self, painter, option, index):
+        status = index.data(NAV_STATUS)
+        if not status:
+            super().paint(painter, option, index)
+            return
+        self.initStyleOption(option, index)
+        text = option.text
+        option.text = ""
+        style = option.widget.style() if option.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, option, painter, option.widget)
+        selected = bool(option.state & QStyle.State_Selected)
+        pal = option.palette
+        r = option.rect.adjusted(4, 1, -4, -1)
+        fm = option.fontMetrics
+        painter.save()
+        painter.setFont(option.font)
+        painter.setPen(pal.color(QPalette.HighlightedText if selected else QPalette.Text))
+        painter.drawText(r.adjusted(0, 0, 0, -fm.height() + 2), Qt.AlignLeft | Qt.AlignTop,
+                         fm.elidedText(text, Qt.ElideRight, r.width()))
+        small = option.font
+        small.setPointSizeF(max(7.0, small.pointSizeF() * 0.85))
+        painter.setFont(small)
+        color = pal.color(QPalette.HighlightedText if selected else QPalette.PlaceholderText)
+        painter.setPen(color)
+        sm = painter.fontMetrics()
+        painter.drawText(r.adjusted(6, 0, 0, 0), Qt.AlignLeft | Qt.AlignBottom,
+                         sm.elidedText(status, Qt.ElideRight, r.width() - 6))
+        painter.restore()
 
 
 class MainWindow(QMainWindow):
@@ -81,6 +124,7 @@ class MainWindow(QMainWindow):
         # ------------------------------------------------------ pages
         self.nav = QListWidget()
         self.nav.setFixedWidth(170)
+        self.nav.setItemDelegate(NavDelegate(self.nav))
         self.stack = QStackedWidget()
         self.pages = []
         for i, cls in enumerate(PAGES):
@@ -95,6 +139,10 @@ class MainWindow(QMainWindow):
             if cls.description:
                 tip += f"<br>{cls.description}"
             self.nav.item(i).setToolTip(tip)
+            self.nav.item(i).setData(Qt.UserRole, tip)
+            page.nav_status_changed.connect(lambda text, i=i: self.set_nav_status(i, text))
+            if page.nav_status:
+                self.set_nav_status(i, page.nav_status)
         self.nav.currentRowChanged.connect(self._show_page)
         self.ctx.page_requested.connect(self.show_page)
         central = QWidget()
@@ -165,6 +213,12 @@ class MainWindow(QMainWindow):
         # the Import page shows the same result).
         self.ctx.start_card_watch()
 
+    def set_nav_status(self, i: int, text: str) -> None:
+        item = self.nav.item(i)
+        item.setData(NAV_STATUS, text)
+        tip = item.data(Qt.UserRole)
+        item.setToolTip(tip + (f"<br><i>{text}</i>" if text else ""))
+
     def _scan_progress(self, done: int, total: int, message: str) -> None:
         if total:
             self.scan_bar.setRange(0, total)
@@ -214,6 +268,11 @@ class MainWindow(QMainWindow):
     def _update_notice(self, text: str) -> None:
         self.update_btn.setText(f"⬆ {text}" if text else "")
         self.update_btn.setVisible(bool(text))
+        for i, page in enumerate(self.pages):
+            if page.title == "Updates":
+                short = ("restart to use update" if "restart" in text.lower() else
+                         text.replace("Update available: ", "⬆ ").replace(" on main", ""))
+                self.set_nav_status(i, short)
 
     def _tick(self) -> None:
         running = self.ctx.jobs.running()

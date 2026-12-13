@@ -39,6 +39,13 @@ TOPICS: list[Topic] = [
    *Import* page copies it into a library on your computer, automatically
    when the card is plugged in.
 
+**Sidebar:** under each page's name is what it has right now: clips on the
+card, trips left to combine, clips transcribed or indexed, a new update.
+
+**Anything you double-click** (a clip, trip, transcript line, search result,
+route or brake) plays in the Trip Viewer at that moment. Right-click a row
+for the system player, its folder, or to copy rows.
+
 **Keys:** `Ctrl+1` … `Ctrl+9` switch pages, `F1` opens help for the page
 you are on, `Ctrl+J` hides or shows the Jobs panel. Hover over a button,
 table or page name to see what it does. The window remembers its size and
@@ -54,7 +61,9 @@ Everything the app found on the card: totals, a breakdown per day, and a
 table of every clip and photo.
 
 * **Filter** the clip table by typing in the box above it.
-* **Double-click** a clip to play it in your system's video player.
+* **Double-click** a clip to play it in the **Trip Viewer**, inside its trip.
+  Right-click it to play the file in your system's video player or show its
+  folder.
 * **Copy** rows with `Ctrl+C` (pastes into a spreadsheet).
 
 Where the files come from: `DCIM/Movie` (normal loop recording),
@@ -90,6 +99,8 @@ The camera records 1-minute clips. Clips with less than the **gap**
 The table lists each trip with its length, size, locked clips, recording gaps
 and whether it is already combined.
 
+* **Double-click** a trip to play it in the Trip Viewer, or a clip in the
+  lower table to start there. Right-click a combined trip to open its video.
 * **Combine selected / Combine all listed** joins each trip into one video
   per camera, e.g. `trip_2026-12-04_125413_F.mp4`. Joining copies the video
   stream, so it is fast and loses no quality.
@@ -115,7 +126,8 @@ Whisper. Clips that already have a transcript are skipped.
 * **Keep low-confidence** keeps lines Whisper may have imagined over road noise.
 
 The lower half searches everything that was said. Tick **Regex** for patterns;
-double-click a line to open its clip. Transcripts also feed keyword
+double-click a line to play that moment in the Trip Viewer (right-click for
+the system player). Transcripts also feed keyword
 highlights, speech lines in the Trip Viewer, and the "Boost if said" option
 in Event Search.
 
@@ -186,6 +198,11 @@ speed, nearby speech and a film strip. Narrow results with:
   combined parking trips) or *Driving only*. Parking clips are only in the index
   if **Parking too** was ticked when you pressed **Index card**.
 * **Combined video…** limits the search to one trip video.
+
+**Double-click** a result (or press **Play in Trip Viewer**) to watch it in
+its trip, a few seconds before the moment, with the trip's timeline. When the
+clip is no longer on the card, its combined trip video opens instead.
+**Open file in system player** plays the file itself.
 
 **Re-check top N with vision model** shows the frames around each of the top
 hits to a local vision model, which answers yes or no. Use it for actions

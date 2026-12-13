@@ -289,10 +289,13 @@ def main() -> int:
         jp = win.jobs_panel
         wait(app, lambda: any(j.in_app and j.state == "running" and j.done > 8
                               for j in win.ctx.jobs.jobs), 60)
-        job = next(j for j in win.ctx.jobs.jobs if j.in_app)
-        jp.select(job)
-        settle(app, 0.3)
-        save(win, out, "jobs")
+        job = next((j for j in win.ctx.jobs.jobs if j.in_app), None)
+        if job is None:  # the GPS read was already cached: nothing to catch
+            print("skipped jobs.png: no in-app job ran")
+        else:
+            jp.select(job)
+            settle(app, 0.3)
+            save(win, out, "jobs")
     finally:
         routes_mod.CachedGpsReader.get = real_get
     wait(app, lambda: not win.ctx.jobs.tasks(), 120)

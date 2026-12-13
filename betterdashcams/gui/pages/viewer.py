@@ -352,7 +352,7 @@ class ViewerPage(Page):
                 self.trips.append((t, cam))
                 self.trip_box.addItem(label, key)
         if current:
-            i = self.trip_box.findData(current)
+            i = self._trip_index(current)
             if i >= 0:
                 self.trip_box.setCurrentIndex(i)
 
@@ -360,19 +360,59 @@ class ViewerPage(Page):
         self.trip_box.clear()
 
     def open_request(self, req: dict) -> None:
-        """Open a trip at a moment (from the Map page and other pages)."""
+        """Open a trip at a moment (from the Map page and other pages).
+
+        With only ``source`` (a clip path) and ``offset``, the clip's card trip
+        is found here, so pages can open any clip without knowing the trips;
+        a clip that isn't on the card opens on its own. ``combined`` (+
+        ``combined_offset``) opens a combined trip video instead."""
         if self.ctx.scan and self.trip_box.count() == 0:
             self.on_card_scanned(self.ctx.scan)
         src = req.get("source")
-        self._pending_seek = (str(src), float(req.get("offset") or 0.0)) if src else None
+        off = float(req.get("offset") or 0.0)
+        self._pending_seek = (str(src), off) if src else None
+        if req.get("combined") and not (src and self.trip_of(src)):
+            # The clip is no longer on the card: play the combined video.
+            self.open_combined(req["combined"], seek=(str(src or ""), off,
+                                                      req.get("combined_offset")))
+            return
         key = tuple(req["key"]) if req.get("key") else None
-        i = self.trip_box.findData(key) if key else -1
+        if key is None and src and not req.get("clips"):
+            key = self.trip_of(src)
+        i = self._trip_index(key) if key else -1
         if i >= 0:
             self.trip_box.setCurrentIndex(i)
             self._trip_chosen()
-        elif req.get("clips"):
+        elif req.get("clips") or src:
+            clips = list(req.get("clips") or [])
+            if not clips:
+                from ...clips import parse_name
+                clip = parse_name(src)
+                if clip is None:  # not a camera file name: a combined trip video
+                    self.open_combined(src, seek=("", 0.0, off))
+                    return
+                clips = [clip]
             self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
-            self._open_clips(list(req["clips"]), str(req.get("title") or "Trip"))
+            self._open_clips(clips, str(req.get("title") or Path(str(src or "")).name or "Trip"))
+
+    def _trip_index(self, key) -> int:
+        """Row of ``key`` in the trip list. (QComboBox.findData can't match
+        Python tuples, so trips opened from other pages never got selected.)"""
+        key = tuple(key) if key else None
+        for i in range(self.trip_box.count()):
+            data = self.trip_box.itemData(i)
+            if data is not None and tuple(data) == key:
+                return i
+        return -1
+
+    def trip_of(self, path) -> tuple | None:
+        """The trip-list key of the card trip holding the clip at ``path``."""
+        name = Path(str(path)).name.upper()
+        for t, cam in self.trips:
+            for c in t.clips_for(cam):
+                if c.path.name.upper() == name:
+                    return (t.label, cam)
+        return None
 
     def _trip_chosen(self, _i: int = 0) -> None:
         key = self.trip_box.currentData()
@@ -400,8 +440,10 @@ class ViewerPage(Page):
         if path:
             self.open_combined(path)
 
-    def open_combined(self, path: str | Path) -> None:
-        self._pending_seek = None
+    def open_combined(self, path: str | Path, seek: tuple | None = None) -> None:
+        """``seek``: (clip name, seconds into it, combined-video time to use
+        when that clip isn't in the sidecar) to jump to once it is open."""
+        self._pending_seek = seek
         self.trip_box.setCurrentIndex(0 if self.trip_box.count() else -1)
         self._loading(f"Opening {Path(path).name}…")
         gen = self._next_gen()
@@ -584,6 +626,8 @@ class ViewerPage(Page):
 
     def set_timeline(self, tl: Timeline) -> None:
         self.tl = tl
+        self.set_nav_status(f"{tl.start:%a %m-%d %H:%M} · {fmt_clock(tl.duration)}" if tl.start
+                            else tl.combined.name if tl.combined else "")
         self.data = TripData()
         self.bar.set_timeline(tl)
         self.bar.set_data(self.data)
@@ -595,11 +639,13 @@ class ViewerPage(Page):
         self._update_buttons()
         self._on_position(0.0)
         if self._pending_seek:
-            src, off = self._pending_seek
+            src, off, *fallback = self._pending_seek
             self._pending_seek = None
-            seg = tl.find(src)
+            seg = tl.find(src) if src else None
             if seg is not None:
-                self._seek(seg.offset + off - PREROLL)
+                self._seek(max(0.0, seg.offset + off - PREROLL))
+            elif fallback and fallback[0] is not None:
+                self._seek(max(0.0, float(fallback[0]) - PREROLL))
         self._load_data()
 
     def _next_gen(self) -> int:

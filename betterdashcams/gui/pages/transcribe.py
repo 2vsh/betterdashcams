@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from ...transcribe import store
 from ..context import CardScan
-from ..widgets import DataTable, PathPicker, StatGrid, open_path
+from ..widgets import DataTable, PathPicker, StatGrid, file_actions
 from .base import Page
 
 MODELS = ["tiny", "base", "small", "medium", "large-v3", "distil-large-v3"]
@@ -101,7 +101,11 @@ class TranscribePage(Page):
         srow.addWidget(reload_btn)
         self.table = DataTable(["Time", "Clip", "@", "Len", "Locked", "Text"])
         self.table.doubleClicked.connect(self._open)
-        self.table.setToolTip("Double-click to open the source clip")
+        self.table.setToolTip("Double-click to play this moment in the Trip Viewer; "
+                              "right-click for the system player")
+        self.table.row_actions = lambda rows: (
+            [("Play this moment in the Trip Viewer", lambda: self._play(rows[0]))]
+            + file_actions([r["source"] for r in rows if r.get("source")]))
 
         browse = QWidget()
         bl = QVBoxLayout(browse)
@@ -195,6 +199,9 @@ class TranscribePage(Page):
             done = sum(1 for c in vids if c.path.stem in self.done_stems)
             items += [("Card drive clips done", f"{done}/{len(vids)}"),
                       ("Left (≈min audio)", len(vids) - done)]
+            self.set_nav_status(f"{done:,}/{len(vids):,} clips done" if vids else "")
+        else:
+            self.set_nav_status(f"{len(self.done_stems):,} clips done" if self.done_stems else "")
         self.stats.set_items(items)
 
     def _filter(self):
@@ -218,6 +225,19 @@ class TranscribePage(Page):
         self.hits.setText(f"{shown} matches")
 
     def _open(self, idx):
-        row = self.table.payload(idx.row())
-        if row and row.get("source") and Path(row["source"]).exists():
-            open_path(row["source"])
+        self._play(self.table.payload(idx.row()))
+
+    def _play(self, row):
+        """The clip in its trip, a moment before this line was said. The viewer
+        reads the files on a worker (no card access on the UI thread here)."""
+        if not row:
+            return
+        src = row.get("source")
+        if not src and self.ctx.scan is not None:  # older transcripts: find the clip by name
+            src = next((str(c.path) for c in self.ctx.scan.videos
+                        if c.path.stem.upper() == str(row.get("clip", "")).upper()), None)
+        if src:
+            self.ctx.open_clip(src, float(row.get("start") or 0.0))
+        else:
+            self.ctx.status.emit(f"{row.get('clip')} is not on the card, and its transcript "
+                                 "doesn't say where the clip is.")

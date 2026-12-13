@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from ..jobs import fmt_secs
 from ..search_service import SETTINGS_INDEX, default_index_dir, service
-from ..widgets import DataTable, PathPicker, StatGrid, human_size, open_path
+from ..widgets import DataTable, PathPicker, StatGrid, file_actions, human_size, open_path
 from .base import Page
 
 EXAMPLES = ("e.g.  a cyclist · red light at night · heavy rain on the windshield · "
@@ -338,6 +338,10 @@ class SearchPage(Page):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.itemSelectionChanged.connect(self._table_selected)
         self.table.doubleClicked.connect(lambda idx: self._open(self.table.payload(idx.row())))
+        self.table.row_actions = lambda ms: (
+            [("Play in the Trip Viewer", lambda: self._open(ms[0]))]
+            + file_actions([m.combined or m.clip_source or m.source for m in ms]))
+        self.gallery.setToolTip("Double-click a result to play it in the Trip Viewer")
 
         res_split = QSplitter(Qt.Vertical)
         res_split.addWidget(self.gallery)
@@ -356,8 +360,12 @@ class SearchPage(Page):
         self.answer = QLabel()
         self.answer.setWordWrap(True)
         self.answer.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        open_btn = QPushButton("Open clip")
+        open_btn = QPushButton("Play in Trip Viewer")
+        open_btn.setToolTip("Play the selected result in the Trip Viewer, a few seconds before "
+                            "the moment, with the trip's timeline (double-click does the same)")
         open_btn.clicked.connect(lambda: self._open(self._current()))
+        file_btn = QPushButton("Open file in system player")
+        file_btn.clicked.connect(lambda: self._open_file(self._current()))
         add_sel = QPushButton("Add selected to Timeline")
         add_sel.clicked.connect(lambda: self._add_to_timeline(self._selected()))
         add_all = QPushButton("Add all to Timeline")
@@ -373,7 +381,7 @@ class SearchPage(Page):
         rl.addWidget(self.detail)
         rl.addWidget(self.answer)
         rl.addStretch(1)
-        for b in (open_btn, add_sel, add_all, clear_tl):
+        for b in (open_btn, file_btn, add_sel, add_all, clear_tl):
             rl.addWidget(b)
 
         split = QSplitter(Qt.Horizontal)
@@ -478,8 +486,10 @@ class SearchPage(Page):
         self._update_empty()
         idx = self.index
         items = []
+        nav = "not installed" if self.svc.missing() else ""
         if idx is None:
             items = [("Index", self.index_dir.path() or "-"), ("Videos", 0)]
+            nav = nav or "nothing indexed"
         else:
             st = idx.stats()
             items = [("Videos indexed", st["videos"]), ("Frames", f"{st['frames']:,}"),
@@ -492,6 +502,9 @@ class SearchPage(Page):
                 vids = [c for c in scan.videos if c.kind == "drive"]
                 done = sum(1 for c in vids if card_clip_indexed(idx, c))
                 items.append(("Card drive clips indexed", f"{done}/{len(vids)}"))
+                nav = f"{done:,}/{len(vids):,} clips indexed" if vids else ""
+            else:
+                nav = f"{st['videos']:,} videos indexed"
             if st["other_model_videos"]:
                 items.append(("Other-model videos (ignored)", st["other_model_videos"]))
             modes = {}
@@ -501,6 +514,8 @@ class SearchPage(Page):
         p, job = self.progress, self._index_job
         if p is not None and job is not None and job.state == "running" and p.total:
             items.append(("Indexing now", f"{p.done:,}/{p.total:,} clips"))
+            nav = f"indexing {p.done:,}/{p.total:,}"
+        self.set_nav_status(nav)
         if self.svc.embedder is not None:
             items.append(("Search runs on", self.svc.embedder.device))
         self.stats.set_items(items)
@@ -957,6 +972,16 @@ class SearchPage(Page):
         self.answer.setText("<br>".join(txt))
 
     def _open(self, m):
+        """Play the moment in the Trip Viewer: the clip inside its card trip,
+        or the combined video when the clip is no longer on the card."""
+        if m is None:
+            self._set_status("Select a result first.")
+            return
+        clip = m.clip_source or (None if m.combined else m.source)
+        self.ctx.open_clip(clip, m.clip_offset if clip else m.offset, combined=m.combined,
+                           combined_offset=m.combined_offset)
+
+    def _open_file(self, m):
         if m is None:
             return
         p = m.combined or m.clip_source or m.source
