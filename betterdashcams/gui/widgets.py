@@ -20,6 +20,23 @@ def open_path(path: str | Path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
+def show_in_folder(path: str | Path) -> None:
+    """Open the folder that holds ``path`` (Finder / Explorer)."""
+    open_path(Path(path).parent)
+
+
+def file_actions(paths: Sequence[str | Path]) -> list[tuple[str, object]]:
+    """Right-click entries for rows that stand for files: play the first one
+    in the system's own player, or show its folder."""
+    paths = [p for p in paths if p]
+    if not paths:
+        return []
+    first = paths[0]
+    more = f" (first of {len(paths)})" if len(paths) > 1 else ""
+    return [(f"Open {Path(first).name} in the system player{more}", lambda: open_path(first)),
+            ("Show in folder (Finder / Explorer)", lambda: show_in_folder(first))]
+
+
 def colored_checkbox(text: str, color: str) -> QCheckBox:
     """A checkbox whose label is drawn in ``color``.
 
@@ -208,6 +225,16 @@ def install_copy(table: QTableWidget) -> None:
         col = table.columnAt(pos.x())
         n = len({i.row() for i in table.selectionModel().selectedIndexes()})
         m = QMenu(table)
+        # Page-specific entries first (open in the Trip Viewer, show in folder ...).
+        extra = getattr(table, "row_actions", None)
+        if extra is not None and n:
+            payloads = [table.item(r, 0).data(Qt.UserRole) if table.item(r, 0) else None
+                        for r in sorted({i.row() for i in table.selectionModel().selectedIndexes()})]
+            entries = extra([p for p in payloads if p is not None])
+            for label, fn in entries:
+                m.addAction(label, fn)
+            if entries:
+                m.addSeparator()
         rows = f"{n} row{'s' if n != 1 else ''}"
         a = m.addAction(f"Copy {rows}", lambda: copy_to_clipboard(table_text(table)))
         a.setShortcut(QKeySequence.Copy)
@@ -218,7 +245,7 @@ def install_copy(table: QTableWidget) -> None:
             m.addAction(f"Copy only the \u201c{name}\u201d column",
                         lambda: copy_to_clipboard(table_text(table, columns=[col])))
         for a in m.actions():
-            a.setEnabled(n > 0)
+            a.setEnabled(n > 0 or a.isSeparator())
         m.addSeparator()
         m.addAction("Copy all shown rows with headers",
                     lambda: copy_to_clipboard(table_text(table, headers=True, all_rows=True)))
@@ -235,7 +262,12 @@ class DataTable(QTableWidget):
     ``set_rows(rows, payloads)``: each row is a list of cell values; a cell may be
     a plain value or a ``(text, sort_key)`` tuple. ``payloads[i]`` is stored on
     the row and returned by ``payload(row)`` / ``selected_payloads()``.
+
+    ``row_actions``: optional ``fn(selected payloads) -> [(label, callback)]``
+    whose entries head the right-click menu.
     """
+
+    row_actions = None
 
     def __init__(self, headers: Sequence[str], stretch_last: bool = True, parent=None):
         super().__init__(0, len(headers), parent)

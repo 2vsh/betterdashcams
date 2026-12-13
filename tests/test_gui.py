@@ -618,3 +618,61 @@ def test_map_explains_trips_without_gps():
     assert "Insta360" not in empty_map_text([route("2026_1204_125413_034200F.MP4")], 1)
     assert "Loosen the filters" in empty_map_text([route("a.MP4", [1])], 0)
     assert "Pick the card" in empty_map_text([], 0)
+
+
+def test_clips_from_any_page_open_in_their_trip(app, tmp_path):
+    """Card, Trips & Combine, Transcribe and Event Search rows play in the Trip
+    Viewer inside the clip's card trip (not the system player at 0:00), and
+    a trip key from Map/Stats selects that trip in the viewer's list."""
+    pytest.importorskip("PySide6.QtMultimedia")
+    from betterdashcams.gui.app import MainWindow
+    from betterdashcams.gui.pages.card import CardPage
+    from betterdashcams.gui.pages.viewer import ViewerPage
+    movie = tmp_path / "card" / "DCIM" / "Movie"
+    _real_clip(movie / "2026_1204_165410_034200F.MP4", 2, 400)
+    _real_clip(movie / "2026_1204_165412_034201F.MP4", 2, 600)
+    _real_clip(movie / "2026_1204_185410_034300F.MP4", 2, 500)  # a later trip
+    win = MainWindow()
+    win.ctx.set_card(str(tmp_path / "card"))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    viewer = next(p for p in win.pages if isinstance(p, ViewerPage))
+    card = next(p for p in win.pages if isinstance(p, CardPage))
+    win.nav.setCurrentRow(win.pages.index(card))
+    assert viewer.trip_box.count() == 3  # placeholder + two trips
+
+    row = next(r for r in range(card.clips.rowCount())
+               if card.clips.payload(r).path.name.endswith("034201F.MP4"))
+    actions = [label for label, _ in card.clips.row_actions([card.clips.payload(row)])]
+    assert actions[0] == "Play in the Trip Viewer"
+    assert any("system player" in a for a in actions)
+    card._open(row)  # = double-click
+    assert win.current_page() is viewer
+    assert wait(app, lambda: viewer.tl is not None and len(viewer.tl.segments) == 2)
+    assert viewer.trip_box.currentData() == viewer.trip_of(movie / "2026_1204_165412_034201F.MP4")
+    from betterdashcams.gui.app import NAV_STATUS
+    assert win.nav.item(win.pages.index(viewer)).data(NAV_STATUS).endswith("0:04")
+
+    # A trip key as Map/Stats send it (QComboBox.findData can't match tuples).
+    other = viewer.trip_of(movie / "2026_1204_185410_034300F.MP4")
+    win.ctx.open_in_viewer({"key": other, "clips": [], "source": "", "offset": 0})
+    assert viewer.trip_box.currentData() == other
+    assert wait(app, lambda: len(viewer.tl.segments) == 1)
+    win.close()
+
+
+def test_sidebar_shows_what_each_page_has(app, tmp_path):
+    from betterdashcams.gui.app import NAV_STATUS, MainWindow
+    card = make_card(tmp_path / "card")
+    win = MainWindow()
+    win.ctx.set_card(str(card))
+    assert wait(app, lambda: win.ctx.scan is not None)
+    status = {p.title: win.nav.item(i).data(NAV_STATUS) for i, p in enumerate(win.pages)}
+    assert status["Card"].startswith("4 clips · 1 day")
+    assert "locked" in status["Card"]
+    assert status["Trips & Combine"].startswith("2 trips")
+    assert "Card" in win.nav.item(1).text() and status["Card"] in win.nav.item(1).toolTip()
+    win.ctx.update_notice.emit("Update available: 3 new commit(s) on main")
+    i = next(i for i, p in enumerate(win.pages) if p.title == "Updates")
+    assert win.nav.item(i).data(NAV_STATUS) == "⬆ 3 new commit(s)"
+    assert_fits_laptop(win)
+    win.close()

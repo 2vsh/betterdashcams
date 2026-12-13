@@ -125,6 +125,18 @@ class AppContext(QObject):
         self.page_requested.emit("Trip Viewer")
         self.viewer_requested.emit(request)
 
+    def open_clip(self, path, offset: float = 0.0, *, combined=None,
+                  combined_offset: float | None = None) -> None:
+        """Play one clip in the Trip Viewer, ``offset`` seconds in, inside the
+        card trip it belongs to (just that clip when it isn't on the card).
+        ``combined``: a combined trip video to open instead, at
+        ``combined_offset`` (used when the clip itself is gone)."""
+        req: dict = {"source": str(path) if path else "", "offset": float(offset or 0.0)}
+        if combined:
+            req["combined"] = str(combined)
+            req["combined_offset"] = float(combined_offset or 0.0)
+        self.open_in_viewer(req)
+
     def show_help(self, page_title: str = "") -> None:
         """Switch to the Help page at the topic for ``page_title``."""
         self.page_requested.emit("Help")

@@ -305,6 +305,10 @@ class ImportPage(Page):
                       ("After import", human_size(max(p.free - p.copy_bytes, 0)) + " free")]
         else:
             items += [("New on card", "no card"), ("After import", "")]
+        new = len(p.by(core.NEW)) if p is not None else 0
+        self.set_nav_status(f"{new:,} new on card" if new else
+                            "library up to date" if p is not None else
+                            f"last {last.get('finished', '')[5:10]}" if last else "")
         self.stats.set_items(items)
 
     # ------------------------------------------------------------------ library

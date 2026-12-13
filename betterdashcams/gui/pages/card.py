@@ -11,7 +11,7 @@ from ...clips import DEFAULT_CLIP_SECONDS
 from ...combine.trips import DEFAULT_GAP_SECONDS, group_trips
 from ..context import CardScan
 from ..jobs import fmt_secs
-from ..widgets import DataTable, StatGrid, human_size, open_path
+from ..widgets import DataTable, StatGrid, file_actions, human_size, open_path
 from .base import Page
 
 
@@ -23,7 +23,8 @@ def recorded(clips) -> float:
 
 class CardPage(Page):
     title = "Card"
-    description = "Everything found on the card. Double-click a clip to play it."
+    description = ("Everything found on the card. Double-click a clip to play it in the Trip "
+                   "Viewer; right-click for the system player or its folder.")
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
@@ -42,6 +43,7 @@ class CardPage(Page):
         self.clips = DataTable(["Start", "Length", "Seq", "Cam", "Kind", "Locked", "Size", "Folder",
                                 "File"])
         self.clips.doubleClicked.connect(lambda idx: self._open(idx.row()))
+        self.clips.row_actions = self._clip_actions
 
         clip_box = QWidget()
         cl = QVBoxLayout(clip_box)
@@ -68,8 +70,10 @@ class CardPage(Page):
 
     def _progress(self, done, total, message):
         self.stats.set_items([("Card", self.ctx.card), ("Status", message)])
+        self.set_nav_status(f"scanning {done / total:.0%}" if total else "scanning…")
 
     def _failed(self, message):
+        self.set_nav_status("no card" if self.ctx.scan is None else self.nav_status)
         self.stats.set_items([("Card", self.ctx.card or "none selected"), ("Status", message)])
         if self.ctx.scan is None:
             self.days.set_rows([])
@@ -86,6 +90,9 @@ class CardPage(Page):
         cams = sorted({c.camera for c in vids})
         span = f"{vids[0].start:%Y-%m-%d %H:%M} → {vids[-1].end:%Y-%m-%d %H:%M}" if vids else "-"
         guessed = sum(1 for c in vids if not c.duration)
+        days = len({c.start.date() for c in vids})
+        self.set_nav_status(f"{len(vids):,} clips · {days} day{'s' if days != 1 else ''}"
+                            + (f" · {len(locked)} locked" if locked else ""))
         self.stats.set_items([
             ("Card", str(scan.root)), ("Span", span),
             ("Drive clips", f"{len(drive)} ({recorded(drive) / 3600:.1f} h)"),
@@ -150,5 +157,14 @@ class CardPage(Page):
 
     def _open(self, row):
         clip = self.clips.payload(row)
-        if clip:
+        if clip is None:
+            return
+        if clip.is_photo:
             open_path(clip.path)
+        else:
+            self.ctx.open_clip(clip.path)
+
+    def _clip_actions(self, clips):
+        vids = [c for c in clips if not c.is_photo]
+        acts = [("Play in the Trip Viewer", lambda: self.ctx.open_clip(vids[0].path))] if vids else []
+        return acts + file_actions([c.path for c in clips])

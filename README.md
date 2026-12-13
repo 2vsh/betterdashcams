@@ -199,12 +199,18 @@ Every command has `-h` with all its options.
   page. The **Help** page has every topic and a search box. Most buttons and
   tables explain themselves when you hover over them.
 * The status bar shows whether FFmpeg was found.
+* The sidebar shows, under each page's name, what it has right now: clips on
+  the card, trips left to combine, clips transcribed or indexed, a new update.
+* Double-clicking a clip, trip, transcript line, search result, route or brake
+  anywhere plays it in the Trip Viewer at that moment; right-click a row for
+  the system player or its folder.
 
 ## Card
 
 Everything on the card: totals, a breakdown per day, and a table of every clip
 and photo. Type in the filter box to narrow it (`locked`, `12-04 16:`,
-`parking`), double-click a clip to play it, `Ctrl+C` copies selected rows.
+`parking`), double-click a clip to play it in the Trip Viewer (right-click for
+the system player or its folder), `Ctrl+C` copies selected rows.
 
 How the camera stores footage:
 
@@ -346,7 +352,8 @@ new clips are parsed.
 Turns what was said in the car into text with timestamps, offline, with
 [Whisper](https://github.com/SYSTRAN/faster-whisper). On the **Transcribe**
 page choose a model and press **Transcribe card**; the lower half searches
-everything that was said (double-click a line to open its clip).
+everything that was said (double-click a line to play that moment in the Trip
+Viewer).
 
 * `small` is the default. On an NVIDIA card, `large-v3` with compute type
   `float16` is quick and the most accurate.

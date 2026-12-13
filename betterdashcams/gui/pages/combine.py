@@ -15,7 +15,7 @@ from ...combine.join import output_name
 from ...combine.trips import DEFAULT_GAP_SECONDS, Trip, group_trips
 from ..context import CardScan
 from ..jobs import fmt_secs
-from ..widgets import DataTable, PathPicker, StatGrid, human_size, open_path
+from ..widgets import DataTable, PathPicker, StatGrid, file_actions, human_size
 from .base import Page
 
 
@@ -59,12 +59,18 @@ class CombinePage(Page):
                                 "Size", "Gaps >5s", "Output"])
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.itemSelectionChanged.connect(self._trip_selected)
-        self.table.doubleClicked.connect(self._open_output)
+        self.table.doubleClicked.connect(lambda idx: self._open_trip(self.table.payload(idx.row())))
+        self.table.row_actions = self._trip_actions
+        self.table.setToolTip("Double-click a trip to play it in the Trip Viewer; right-click "
+                              "for its combined video")
 
         self.detail_label = QLabel("Select a trip to see its clips.")
         self.detail = DataTable(["Start", "Seq", "Cam", "Locked", "Gap before", "Size", "File"])
         self.detail.doubleClicked.connect(
-            lambda idx: (c := self.detail.payload(idx.row())) and open_path(c.path))
+            lambda idx: (c := self.detail.payload(idx.row())) and self.ctx.open_clip(c.path))
+        self.detail.row_actions = lambda clips: (
+            [("Play in the Trip Viewer", lambda: self.ctx.open_clip(clips[0].path))]
+            + file_actions([c.path for c in clips]))
         det = QWidget()
         dl = QVBoxLayout(det)
         dl.setContentsMargins(0, 0, 0, 0)
@@ -118,6 +124,7 @@ class CombinePage(Page):
         if scan is None:
             self.table.set_rows([])
             self.stats.set_items([("Card", self.ctx.card or "none selected")])
+            self.set_nav_status("")
             return
         kinds, cams = self._filters()
         clips = filter_clips(scan.videos, kinds=kinds, cameras=cams)
@@ -125,6 +132,7 @@ class CombinePage(Page):
         out = Path(self.output.path()) if self.output.path() else None
 
         rows, done_count, total_len, total_size = [], 0, 0.0, 0
+        self._existing: set[str] = set()
         for t in self.trips:
             length = (t.end - t.start).total_seconds()
             size = sum(scan.size(c) for c in t.clips)
@@ -132,6 +140,7 @@ class CombinePage(Page):
                        if (b.start - a.end).total_seconds() > 5 and a.camera == b.camera)
             names = [output_name(t, cam) for cam in t.cameras]
             exists = [n for n in names if out and (out / n).exists()]
+            self._existing.update(exists)
             status = ("✓ " if exists and len(exists) == len(names) else
                       "partial " if exists else "") + ", ".join(names)
             done_count += bool(exists) and len(exists) == len(names)
@@ -143,6 +152,9 @@ class CombinePage(Page):
                 t.kind, (human_size(size), size), gaps, status,
             ])
         self.table.set_rows(rows, self.trips)
+        left = len(self.trips) - done_count
+        self.set_nav_status(f"{len(self.trips)} trips" + (
+            "" if not out else " · all combined" if not left else f" · {left} to combine"))
         self.stats.set_items([
             ("Trips", len(self.trips)), ("Clips", len(clips)),
             ("Recorded", fmt_secs(total_len)), ("Size", human_size(total_size)),
@@ -206,14 +218,32 @@ class CombinePage(Page):
             f" trip {trips[0].index}" if len(trips) == 1 else f" {len(trips)} trips")
         self.ctx.jobs.submit(label, args, on_finish=lambda job: self._regroup())
 
-    def _open_output(self, idx):
-        t = self.table.payload(idx.row())
+    def _outputs(self, t: Trip) -> list[Path]:
+        """Where this trip's combined videos go (they may not exist yet)."""
         out = self.output.path()
-        if t and out:
-            for cam in t.cameras:
-                p = Path(out) / output_name(t, cam)
-                if p.exists():
-                    open_path(p)
-                    return
-        if t:
-            open_path(t.clips[0].path)
+        return [Path(out) / output_name(t, cam) for cam in t.cameras] if out else []
+
+    def _open_trip(self, t: Trip | None, combined: Path | None = None) -> None:
+        if t is None:
+            return
+        cam = t.cameras[0]
+        if combined is not None:
+            self.ctx.open_in_viewer({"combined": str(combined)})
+            return
+        self.ctx.open_in_viewer({
+            "key": (t.label, cam), "clips": t.clips_for(cam),
+            "title": f"Trip #{t.index} {t.start:%Y-%m-%d %H:%M} [{cam}]"})
+
+    def _trip_actions(self, trips) -> list:
+        t = trips[0]
+        acts = [("Play trip in the Trip Viewer (raw clips)", lambda: self._open_trip(t))]
+        # Only outputs this page already saw on disk (no stat on the UI thread).
+        done = [p for p in self._outputs(t) if p.name in getattr(self, "_existing", set())]
+        for p in done:
+            acts.append((f"Open {p.name} in the Trip Viewer",
+                         lambda p=p: self._open_trip(t, combined=p)))
+        if done:
+            acts += file_actions([done[0]])
+        else:
+            acts += file_actions([t.clips[0].path])
+        return acts
