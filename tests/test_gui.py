@@ -674,5 +674,6 @@ def test_sidebar_shows_what_each_page_has(app, tmp_path):
     win.ctx.update_notice.emit("Update available: 3 new commit(s) on main")
     i = next(i for i, p in enumerate(win.pages) if p.title == "Updates")
     assert win.nav.item(i).data(NAV_STATUS) == "⬆ 3 new commit(s)"
-    assert_fits_laptop(win)
+    if sys.platform != "win32":  # offscreen Windows fonts measure ~2x (see the test above)
+        assert_fits_laptop(win)
     win.close()
